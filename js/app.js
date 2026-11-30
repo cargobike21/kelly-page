@@ -134,11 +134,12 @@
   C.callerIdFormat = settings.callerFmt;
 
   // ---------------------------------------------------------------- state
+  const newRadioState = () => ({ model: null, family: '', ccdi: null, serial: null, versions: {}, zone: null, channel: null, chanKind: null, chanName: '',
+      tg: null, nac: null, rssi: null, rssiRaw: null, paTemp: null, paMv: null, fwd: null, rev: null, tx: false, rx: false,
+      emergency: false, volume: 12, power: null, monitor: false, mute: false, opHours: null, hpHours: null, lpHours: null, freq: null, volCtl: false });
   const state = {
     conn: { type: null, connected: false, mode: 'offline', label: '' },
-    radio: { model: null, family: '', ccdi: null, serial: null, versions: {}, zone: null, channel: null, chanKind: null, chanName: '',
-      tg: null, nac: null, rssi: null, rssiRaw: null, paTemp: null, paMv: null, fwd: null, rev: null, tx: false, rx: false,
-      emergency: false, volume: 12, power: null, monitor: false, mute: false, opHours: null, hpHours: null, lpHours: null, freq: null, volCtl: false },
+    radio: newRadioState(),
     selfId: null,
     stats: { ok: 0, err: 0, sent: 0 },
     rssiHist: [],
@@ -518,6 +519,9 @@
 
   // ---------------------------------------------------------- transport io
   let transport = null;
+  const apxLink = () => T.ApxTransport && transport instanceof T.ApxTransport ? transport : null;
+  const apxSupports = family => !!apxLink()?.supports(family);
+  const APX_RESULT_DEDUP_MS = 120000;
   const parser = new C.Parser(onParsed);
   let rxBytes = 0, pppFlags = 0, framesSeen = 0, probeUntil = 0;   // probeUntil: errors expected from a wake-up probe
 
@@ -536,6 +540,40 @@
     rxBytes += str.length;
     for (const ch of str) if (ch === '\x7E') pppFlags++;
     parser.push(str);
+  }
+
+  function onApxFrame(link, family, bytes, context) {
+    if (link !== apxLink()) return;
+    if (family === 'small_result') return onApxSmallResult(link, bytes, context);
+    const raw = String.fromCharCode(...bytes);
+    logPacket('rx', raw, `APX ${family}`);
+    if (family === 'kelly') {
+      packetSfx('rx', bytes);
+      for (const frame of C.KellyFrame.scan(bytes)) homeFrame(frame, link);
+    } else if (family === 'sstv') sstvLink.feed(bytes);
+  }
+
+  async function onApxSmallResult(link, bytes, { xid, wireBytes }) {
+    const ask = wx.ask, request = sstvLink.tx.get(xid);
+    if (ask?.xid !== xid || !request?.short || request.state === 'failed') return;
+    let file, weather;
+    try {
+      file = await KF.decode(bytes);
+      if (file.short || file.kind !== 4) return;
+      weather = KF.json(file.body);
+    } catch { return; }
+    if (weather?.app !== 'wx') return;
+    if (!weather.error && (!Number.isFinite(weather.now?.t) || !Array.isArray(weather.sun) ||
+        !Array.isArray(weather.days) || !weather.days.every(Array.isArray) ||
+        !Array.isArray(weather.hours) || !weather.hours.every(Array.isArray) ||
+        (weather.alerts && !Array.isArray(weather.alerts)))) return;
+    if (link !== apxLink() || !link.connected || wx.ask !== ask || sstvLink.tx.get(xid) !== request || request.state === 'failed') return;
+    const r = { xid, data: bytes, info: { mime: KF.MIME, nchunks: 1 }, smallResult: true, wireBytes };
+    request.apxSmallResult = { link, body: file.body, at: Date.now() };
+    logPacket('rx', String.fromCharCode(...bytes), 'APX small result');
+    packetSfx('rx', bytes);
+    sstvLink.shortDone(xid);
+    sstvEvent({ kind: 'rx-done', r, file });
   }
 
   // Waits for the CCDI prompt (or expected reply) before the next command (1.8).
@@ -604,6 +642,10 @@
       if (!opts.quiet) toast('🔌', 'No radio connected', 'Connect over serial, IP, or start the demo radio', 'bad');
       return { ok: false, error: 'not connected', replies: [] };
     }
+    if (apxLink()) {
+      if (!opts.quiet) toast('📻', 'Unavailable on APX data', 'Use the handset for radio controls.', 'bad');
+      return { ok: false, error: 'unsupported APX radio control', replies: [] };
+    }
     if (rxHook) return { ok: false, error: 'radio is being programmed', replies: [] };
     if (!KellyLicense.allows()) return { ok: false, error: 'not licensed', replies: [] };
     const need = opts.feature || KellyEnt.ccdiFeature(wire);   // e.g. a text to the gateway, CCR TX frequency
@@ -640,8 +682,11 @@
   // src: 'user' (a Connect click), 'auto' (resumeRadio: the remembered link at start-up), 'param' (?connect=ip /
   // ?demo). Only a user's own Connect sets settings.radioResume -- see resumeRadio for why.
   let radioConnErr = '';
+  let apxConnecting = false;
   async function connect(type, src = 'user') {
     if (KellyLicense.expired()) { showExpired(); return; }
+    if (type === 'apx' && src !== 'user') return;
+    if (type === 'apx') radioStopReconnect();
     radioConnErr = '';
     if (type !== 'serial' && src !== 'retry') wakeBar(true);   // serial: the browser's port picker comes first
     await disconnect(true);
@@ -654,15 +699,26 @@
     } else if (type === 'ip') {
       if (!settings.url) { showPage('admin'); toast('🌐', 'Set the bridge URL first', 'Admin › Connection'); wakeBar(false); return; }
       tr = new T.SocketTransport({ url: settings.url });
+    } else if (type === 'apx') {
+      if (!KellyEnt.check('p25.gateway', 'Connect APX')) {
+        if (KellyEnt.messaging) toast('🔒', 'Members only', KellyEnt.REFUSAL_TEXT, 'bad');
+        wakeBar(false); return;
+      }
+      tr = new T.ApxTransport($('#a-apx-token').value, { smallResults: true });
+      tr.onFrame = (family, bytes, context) => onApxFrame(tr, family, bytes, context);
     } else tr = new T.DemoTransport();
     tr.onData = onRx;
     tr.onState = (s, detail) => {
       if (s === 'closed' && KEEPER) keeperPost(true);   // stood down for a person: hand them the latest
       if (s === 'closed' && transport === tr) {
         state.conn.connected = false; state.conn.mode = 'offline'; wakeBar(false);
+        if (type === 'apx' && wx.ask) { wx.ask = null; wx.error = detail || 'APX data connection closed'; }
         if (!radioRc.try) { addEvent('network', `Disconnected (${detail})`); toast('🔌', 'Radio disconnected', `${detail || ''}${radioRc.want ? ' -- reconnecting' : ''}`, radioRc.want ? 'bad' : ''); }
         stopPolling(); pttRelease(true); dirty('all');
-        radioReconnectSoon(String(detail || 'link lost'));
+        if (type !== 'apx') radioReconnectSoon(String(detail || 'link lost'));
+      } else if (s === 'lease' && transport === tr) {
+        state.conn.label = tr.label;
+        dirty('all');
       } else if (s === 'error') addEvent('error', `Transport: ${detail}`);
       else if (s === 'bridge') {
         addEvent('network', `Bridge: ${detail.bridge}${detail.target ? ' -> ' + detail.target : ''}`); keeperPickup();
@@ -678,8 +734,10 @@
       }
     };
     setConnUi('connecting');
+    apxConnecting = type === 'apx'; dirty('all');
     try { await tr.open(); }
     catch (e) {
+      if (type === 'apx') await tr.close();
       setConnUi('offline'); wakeBar(false);
       if (e && e.name === 'NotFoundError') return;   // user closed the port picker
       // Web Serial reports a port held by another program (the bridge, CPS, Pymakr) as NetworkError.
@@ -694,8 +752,22 @@
       if (src !== 'auto' && src !== 'retry') toast(keepTrying ? '🔌' : '⚠️', keepTrying ? 'Waiting for the bridge' : busy ? 'Serial port busy' : 'Could not connect',
         keepTrying ? `${why} -- retrying by itself` : why, 'bad');   // resumeRadio / the reconnect say it once, their own way
       addEvent('error', `Connect failed: ${why}`); return;
-    }
+    } finally { apxConnecting = false; dirty('all'); }
     transport = tr;
+    if (type === 'apx') {
+      radioStopReconnect();
+      state.radio = newRadioState(); state.radio.model = 'Motorola APX';
+      state.currentCall = null; state.selfId = tr.radioId;
+      state.lastOutExt = null; state.rssiHist.length = 0;
+      Object.assign(state.conn, { type, connected: true, mode: 'apx', label: tr.label });
+      $('#a-apx-token').value = '';
+      $('#a-diag').hidden = true; $('#mode-warning').hidden = true;
+      addEvent('network', `Connected to ${tr.label}`);
+      wakeBar(false); dirty('all');
+      if (apxPageUnavailable(currentPage)) showPage('messages');
+      tr.readLoop();
+      return;
+    }
     // a link that drops from now on comes back by itself (not the demo, not the Pi's keeper: kelly_keeper.py
     // restarts that one, and it must stay off while a person has the radio); the user's Disconnect stops it
     radioRc.want = type !== 'demo' && !/[?&]keeper\b/.test(location.search);
@@ -776,6 +848,7 @@
       await send(C.cmd.volumeControl(false), { label: 'Release volume control', quiet: true }); state.radio.volCtl = false;
     }
     if (transport) { const t = transport; transport = null; try { await t.close(); } catch {} }
+    if (state.conn.type === 'apx') { state.radio = newRadioState(); state.selfId = null; }
     queue.items.splice(0).forEach(i => i.res({ ok: false, error: 'disconnected', replies: [] }));
     if (queue.cur) { clearTimeout(queue.cur.timer); queue.cur = null; }
     Object.assign(state.conn, { connected: false, mode: 'offline' });
@@ -786,6 +859,7 @@
   }
 
   async function identify({ autoEscape = true } = {}) {
+    if (apxLink()) return false;
     setSplashMsg('Sniffing for a Tait radio…');
     // Transparent home: the radio is probably still parked from last time, and anything written to it
     // there goes out over the air -- so escape first (zzz), then CR (clears the escape in Command mode).
@@ -879,7 +953,7 @@
   function noteSilence() { if (state.conn.mode === 'command' && ++silentStrikes >= 3) { silentStrikes = 0; addEvent('error', 'Radio stopped answering'); } }
 
   async function escapeToCommand() {
-    if (!transport) return;
+    if (!transport || apxLink()) return;
     const escChar = homeParked() ? HOME_ESC : ($('#tr-esc').value || '+');
     toast('⏳', 'Sending escape sequence', '2 s idle · +++ · 2 s idle');
     addEvent('network', 'Escape sequence (2 s · +++ · 2 s)');
@@ -1128,6 +1202,8 @@
   // Transparent. In CCR home the monitor collects incoming pictures from the raw PDU data; at
   // END Kelly steps out of CCR (need-answer) to send the NACK/ACK and take any resends.
   const SSTV_CAP_MAX = 20000;            // bytes -- one picture holds a shared repeater ~10-30 s
+  // APX v2 allows 492 B including KAPX, UDP, and IPv4 headers. Two complete 217 B DATA frames fit.
+  const APX_SSTV_BATCH = 448, APX_SSTV_CHUNK = 208;
   const sstvImages = store.get('sstvImages', []);   // gallery, newest first: {id, dir, call, at, bytes, w, h, url, state}
   let sstvActive = false, sstvLastWrite = 0, sstvPending = null;
   // Channel in use: the radio's own Receiver Busy / Not Busy reports (CCDI progress 05 / 06) --
@@ -1158,11 +1234,32 @@
     }
   }
   const sstvLink = new KellySstv.Link({
-    write: b => { if (!KellyEnt.check('p25.gateway', 'sstvLink')) return; sstvLastWrite = Date.now(); const s = String.fromCharCode(...b) + '\r'; transport.write(s); logPacket('tx', s, `SSTV burst ${b.length} B`); packetSfx('tx', b); },
+    write: writeSstvBurst,
     onEvent: sstvEvent,
-    channelBusy: () => chanBusy(),
+    channelBusy: () => !apxLink() && chanBusy(),
+    ackTimeout: () => apxLink() ? 20000 : undefined,
+    transportPaced: () => !!apxLink(),
+    maxFrames: fr => apxLink() && (!apxSupports('sstv_batch') || fr[2] === KellySstv.T.START ||
+      (fr[2] === KellySstv.T.SHORT && apxSupports('small_result'))) ? 1 : Infinity,
+    maxChunk: () => apxSupports('sstv_batch') ? APX_SSTV_CHUNK : KellySstv.MAXP,
+    maxBurst: () => apxSupports('sstv_batch') ? APX_SSTV_BATCH : KellySstv.BURST_MAX,
     me: () => state.settingsSelf(),
   });
+  function writeSstvBurst(bytes, stillPending) {
+    if (!KellyEnt.check('p25.gateway', 'sstvLink')) return;
+    const link = apxLink();
+    if (!link) {
+      sstvLastWrite = Date.now();
+      const wire = String.fromCharCode(...bytes) + '\r';
+      transport.write(wire); logPacket('tx', wire, `SSTV burst ${bytes.length} B`); packetSfx('tx', bytes);
+      return;
+    }
+    const family = link.supports('sstv_batch') && bytes[2] !== KellySstv.T.START ? 'sstv_batch' : 'sstv';
+    return sendApxFrame(link, family, bytes, `SSTV ${bytes.length} B`, stillPending).then(sent => {
+      if (sent) sstvLastWrite = Date.now();
+      return sent;
+    });
+  }
   { const onFrame = sstvLink.onFrame.bind(sstvLink); sstvLink.onFrame = f => { packetSfx('rx', f && f.payload); kuStopSeen(f); onFrame(f); }; }   // packet sound per received burst; re-send a cancelled update piece's stop
   setInterval(() => { if (!sstvActive) sstvLink.tick(); }, 1000);   // housekeeping; it only transmits inside a session
   function sstvSaveImage(img) {
@@ -1171,10 +1268,10 @@
   }
   const bytesToDataUrl = (bytes, mime) => { let s = ''; for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode(...bytes.subarray(i, i + 8192)); return `data:${mime};base64,${btoa(s)}`; };
   function sstvEvent(e) {
-    if (e.kind === 'peer') { setGwShort(true); return; }   // the gateway's ACK says it takes SHORT requests
-    if (e.kind === 'tx-failed' && e.t && e.t.short && !e.cancelled) setGwShort(false);   // nobody answered one: full transfers again
+    if (e.kind === 'peer') { if (!apxLink()) setGwShort(true); return; }
+    if (!apxLink() && e.kind === 'tx-failed' && e.t && e.t.short && !e.cancelled) setGwShort(false);
     // radio config files share the link but aren't pictures (Code Plugs > Radio files)
-    if ((e.t && e.t.mime === KF.MIME) || (e.r && e.r.info && e.r.info.mime === KF.MIME)) { rfEvent(e); dirty('sstv', 'files', 'weather', 'cams'); return; }
+    if ((e.t && e.t.mime === KF.MIME) || (e.r && e.r.info && e.r.info.mime === KF.MIME)) { rfEvent(e); dirty('sstv', 'files', 'weather', 'cams', 'insights'); return; }
     if (e.kind === 'tx-done') {
       const img = sstvImages.find(x => x.dir === 'tx' && x.xid === e.t.xid && x.state !== 'done'); if (img) { img.state = 'done'; img.secs = (e.t.finished - e.t.started) / 1000; store.set('sstvImages', sstvImages); }
       const secs = ((e.t.finished - e.t.started) / 1000).toFixed(0);
@@ -1195,7 +1292,7 @@
       if (!sstvShowRx(bytesToDataUrl(e.r.data, info.mime || 'image/webp'), info)) beep('msg');   // the warble replaces the chime
       addEvent('data', `SSTV picture received from ${info.call || '?'} (${e.r.data.length} B)`);
     } else if (e.kind === 'need-answer') {
-      if (!sstvActive) { addEvent('data', homeParked() ? 'SSTV: answering the sender' : 'SSTV: answering the sender (stepping into Transparent)'); sstvSession('answer'); }
+      if (!sstvActive) { addEvent('data', homeParked() || apxLink() ? 'SSTV: answering the sender' : 'SSTV: answering the sender (stepping into Transparent)'); sstvSession('answer'); }
     }
     dirty('sstv');
   }
@@ -1232,7 +1329,7 @@
       sstvLink.tick();
       const last = Math.max(sstvLink.heardAt, sstvLastWrite, t0);
       if (!sstvLink.busy() && Date.now() - last > 6000) break;
-      if (chanBusy()) busyAt = Date.now();   // waiting through someone's over isn't being stuck
+      if (!apxLink() && chanBusy()) busyAt = Date.now();   // waiting through someone's over isn't being stuck
       if (Date.now() - Math.max(last, busyAt) > SSTV_IDLE_MS) break;
       await sleep(200);
     }
@@ -1244,6 +1341,14 @@
   async function sstvSession(reason) {
     if (sstvActive) return;
     if (kellyBusy) { setTimeout(() => sstvSession(reason), 2000); return; }
+    const link = apxLink();
+    if (link) {
+      if (!link.supports('sstv')) { sstvLink.cancel(); return; }
+      sstvActive = true; sstvLink.canWrite = true; dirty('sstv', 'top');
+      try { await sstvRunLink(() => link === apxLink() && link.supports('sstv')); }
+      finally { sstvLink.canWrite = false; sstvActive = false; dirty('all'); }
+      return;
+    }
     if (settings.home === 'transparent' && state.conn.mode === 'command') await enterTransparentHome();
     if (homeParked()) {   // already in Transparent: just run the link, and stay there afterwards
       sstvActive = true; kellyBusy = true; dirty('sstv', 'top');
@@ -1322,6 +1427,10 @@
   async function sstvSend() {
     if (!sstvPending) return;
     if (!KellyEnt.check('p25.sstv', 'sstvSend')) return;
+    if (apxLink() && !apxSupports('sstv')) return;
+    if (apxLink() && sstvPending.bytes.length > APX_TRANSFER_MAX) {
+      toast('📻', 'APX preview transfer limit', 'Select the picture again to fit the 4 KiB limit.', 'bad'); return;
+    }
     // One picture at a time: a second Send (a double click, or one while Kelly re-parks) used to
     // start a second transfer whose chunks starved the first's resends (2026-10-10).
     if (sstvStarting || sstvActive || kellyBusy || sstvLink.sending()) { toast('⏳', 'Still sending the last picture', 'Wait for it to be delivered, or press Cancel', 'bad'); return; }
@@ -1338,7 +1447,7 @@
     const xid = sstvLink.sendImage(p.bytes, { mime: p.mime, w: p.w, h: p.h, call, to: gw, dest: fwd, from: me || 0 });
     sstvSaveImage({ id: `tx-${Date.now()}-${xid}`, xid, dir: 'tx', call, to: fwd || null, at: Date.now(), bytes: p.bytes.length, w: p.w, h: p.h,
       url: bytesToDataUrl(p.bytes, p.mime), state: 'sending' });
-    addEvent('data', `SSTV picture to ${fwd ? `${unitLabel(fwd)} (via the gateway)` : 'the dashboard'}: ${p.bytes.length} B, ${Math.ceil(p.bytes.length / KellySstv.MAXP)} chunks`, fwd || null);
+    addEvent('data', `SSTV picture to ${fwd ? `${unitLabel(fwd)} (via the gateway)` : 'the dashboard'}: ${p.bytes.length} B, ${sstvLink.tx.get(xid).chunks.length} chunks`, fwd || null);
     sstvSoundFor(p.bytes, p.mime);
     sstvSession('send');
   }
@@ -1350,6 +1459,7 @@
   const KF = window.KellyFiles;
   const RF_ANSWER_MS = 120000;     // request delivered but no answer starting by then -> stop waiting
   const RF_MAX_WIRE = 100 * 1024;  // = the gateway's RC_MAX_WIRE: ~4-5 min on air
+  const APX_TRANSFER_MAX = 4096;  // Initial APX preview limit for packed transfers.
   const RF_AIR_BPS = 380;          // for the time estimate (2026-10-11 link tests)
   const rf = { items: null, listModel: '', ask: null, got: store.get('rfGot', []), upFile: null, up: null, error: '' };
   const rfDefaultModel = () => KF.family(state.radio.model) || settings.rfModel || 'TM9100';
@@ -1379,15 +1489,27 @@
     return KF.shortRequest(r);
   }
   function rfSendContainer(bytes, what) {
+    if (apxLink() && bytes.length > APX_TRANSFER_MAX) {
+      toast('📻', 'APX preview transfer limit', 'Keep each packed transfer within 4 KiB while APX pacing is being tested.', 'bad');
+      return 0;
+    }
     if (!KellyEnt.check('p25.gateway', 'rfSendContainer ' + (what || ''))) {
       if (KellyEnt.messaging) toast('🔒', 'Members only', KellyEnt.REFUSAL_TEXT, 'bad');
       return 0;
     }
     if (!state.conn.connected) { toast('🔌', 'Connect the radio first', 'Packet data goes out through the radio -- Admin › Connect', 'bad'); return 0; }
+    if (apxLink() && !apxSupports('sstv')) { toast('📻', 'APX file transfer is unavailable', 'The gateway did not negotiate SSTV and Kelly files.', 'bad'); return 0; }
     if (rfBusy()) { toast('⏳', 'The radio is busy with a transfer', 'Wait for it to finish', 'bad'); return 0; }
     const gw = +settings.relayId || 5059999, me = state.settingsSelf();
     const call = (settings.myCall || (settings.aprs.call || '').split('-')[0] || '').toUpperCase().slice(0, 16);
-    const short = bytes.req && gwShort && me ? shortRequestFor(bytes.req, me) : null;   // the gateway answers a SHORT by our ID
+    let short = null;
+    if (bytes.req && me) {
+      if (!apxLink() && gwShort) short = shortRequestFor(bytes.req, me);
+      else if (bytes.req.op === 'wx' && apxSupports('weather_short')) {
+        const { kv, kd, ...request } = bytes.req;
+        short = KF.shortRequest(request);
+      }
+    }
     const one = short && short.length + 3 <= KellySstv.SHORT_MAX;
     const xid = one ? sstvLink.sendShort(short, { mime: KF.MIME, from: me })
       : sstvLink.sendImage(bytes, { mime: KF.MIME, call, to: gw, dest: 0, from: me || 0 });
@@ -1405,6 +1527,7 @@
   let authAt = 0, authJti = '', authBusy = false, authRetryAt = 0;
   async function gwAuth(why) {
     const R = window.KellyReg;
+    if (apxLink()) return;
     if (authBusy || !R || !R.authRequest || !state.conn.connected || state.conn.type === 'demo' || !gwShort) return;   // only a gateway known to take SHORT requests
     if (!KellyEnt.allowed('p25.gateway')) return;
     const s = R.status(), me = state.settingsSelf();
@@ -1448,9 +1571,8 @@
     setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
   }
   // A finished KF transfer from the gateway (the link has already checked its CRC-32).
-  async function rfReceived(r) {
-    let f;
-    try { f = await KF.decode(r.data); } catch (e) {
+  async function rfReceived(r, f) {
+    try { if (!f) f = await KF.decode(r.data); } catch (e) {
       rf.error = e.message; rf.ask = null; toast('⚠️', 'Radio file not saved', e.message, 'bad'); addEvent('error', `Radio files: ${e.message}`); dirty('files'); return;
     }
     if (f.kind === KF.KIND.FILE && f.model === 'KELLYUPD') { kuPiece(f); return; }   // a piece of a Kelly Page release
@@ -1460,7 +1582,13 @@
     if (f.kind === KF.KIND.FILE && f.model === 'SHARE') { if (shareUI) shareUI.piece(f); return; }   // a Kelly Share piece, overnight
     if (f.kind === 4) {   // app data: Kelly Weather's answer
       let j = {}; try { j = KF.json(f.body); } catch {}
-      if (j.app === 'wx') wxReceived(j, r);
+      if (j.app === 'wx') {
+        // If the small-result receipt was lost, SSTV can finish the gateway retry and ACK it.
+        const result = r.smallResult ? null : sstvLink.tx.get(r.xid)?.apxSmallResult;
+        if (result?.link === apxLink() && Date.now() - result.at < APX_RESULT_DEDUP_MS &&
+            f.body.length === result.body.length && f.body.every((byte, i) => byte === result.body[i])) return;
+        wxReceived(j, r);
+      }
       else if (j.app === 'wxsub') wxsReply(j);
       else if (j.app === 'radar') radarReply(j);
       else if (j.app === 'cam') camReply(j);
@@ -1550,7 +1678,7 @@
         rf.up.state = e.cancelled ? 'cancelled' : 'failed';
         if (!e.cancelled) toast('⚠️', `${rf.up.name} not delivered`, 'No answer from the P25X gateway', 'bad');
       } else if (rf.ask && e.t.xid === rf.ask.xid) { rf.error = 'No answer from the P25X gateway'; rf.ask = null; }
-    } else if (e.kind === 'rx-done') rfReceived(e.r);
+    } else if (e.kind === 'rx-done') rfReceived(e.r, e.file);
     else if (e.kind === 'need-answer') { if (!sstvActive) sstvSession('answer'); }
   }
   setInterval(() => {   // the gateway took the request but never started answering
@@ -1861,21 +1989,39 @@
   // One request on the air at a time; the gateway wants >= 4 s between one radio's requests.
   async function solPump() {
     if (sol.pend || !sol.queue.length || sol.busy) return;
-    if (!homeParked()) { sol.err = 'Park the radio in Transparent home (Admin › Data home) to read the controller.'; sol.queue = []; dirty('solar'); return; }
+    if (!(homeParked() || apxSupports('kelly'))) { sol.err = apxLink() ? 'Connect the APX USB data link to read the controller.' : 'Park the radio in Transparent home (Admin › Data home) to read the controller.'; sol.queue = []; dirty('solar'); return; }
+    const delay = (sol.nextAt || 0) - Date.now();
+    if (delay > 0) { clearTimeout(sol.pumpTimer); sol.pumpTimer = setTimeout(solPump, delay); return; }
     const q = sol.queue.shift(); sol.busy = true;
-    const ok = await sendKellyFrame(q.fr, `MODBUS read 0x${q.start.toString(16).padStart(4, '0')} x${q.count}`);
-    sol.busy = false;
-    if (!ok) { sol.err = "Couldn't send the request -- is the radio connected?"; dirty('solar'); return; }
-    sol.pend = { ...q, at: Date.now(), timer: setTimeout(() => { sol.pend = null; sol.err = 'No answer from the P25X gateway'; dirty('solar'); setTimeout(solPump, 1000); }, SOL_ANSWER_MS) };
-    sol.stats.up += q.fr.length; sol.last = { req: q.adu, resp: null, kind: q.kind, at: Date.now(), rtt: null };
+    // APX replies can reach the receive loop before the send receipt returns.
+    const pending = { ...q, at: Date.now(), completed: false };
+    sol.pend = pending;
+    pending.timer = setTimeout(() => {
+      if (sol.pend !== pending) return;
+      sol.pend = null;
+      if (q.kind === 'pu') sol.queue = []; // live values need these scaling registers
+      sol.err = 'No answer from the P25X gateway'; dirty('solar'); setTimeout(solPump, 1000);
+    }, SOL_ANSWER_MS);
+    sol.last = { req: q.adu, resp: null, kind: q.kind, at: pending.at, rtt: null };
+    dirty('solar');
+    let ok = false;
+    try { ok = await sendKellyFrame(q.fr, `MODBUS read 0x${q.start.toString(16).padStart(4, '0')} x${q.count}`); }
+    catch { ok = false; }
+    finally { sol.busy = false; }
+    if (!ok && !pending.completed) {
+      clearTimeout(pending.timer); if (sol.pend === pending) sol.pend = null;
+      sol.queue = []; sol.err = "Couldn't send the request -- is the radio connected?"; dirty('solar'); return;
+    }
+    sol.stats.up += q.fr.length;
     addEvent('data', `Modbus over P25: read ${q.count} registers at 0x${q.start.toString(16).padStart(4, '0')} (tid ${q.tid.toString(16)})`);
     dirty('solar');
+    if (pending.completed) solPump(); // a slow send receipt may outlast the reply's cooldown timer
   }
   function solOnModbus(f) {
     const a = f.adu, tid = (a[0] << 8) | a[1], p = sol.pend;
     sol.stats.down += a.length + 10;
     if (!p || p.tid !== tid) return;   // a repeat or someone else's
-    clearTimeout(p.timer); sol.pend = null;
+    p.completed = true; clearTimeout(p.timer); sol.pend = null; sol.nextAt = Date.now() + 4500;
     const rtt = Date.now() - p.at; sol.stats.rtt.push(rtt); if (sol.stats.rtt.length > 30) sol.stats.rtt.shift();
     sol.last = { ...sol.last, resp: a, rtt };
     if (a[7] & 0x80) { sol.stats.exc++; sol.err = `Modbus exception ${a[8]}: ${SOL_EXC[a[8]] || 'unknown'}`; }
@@ -1915,7 +2061,7 @@
   function solTick() {   // auto refresh while the page is open
     clearTimeout(sol.timer);
     const every = +settings.solEvery || 0;
-    if (currentPage === 'solar' && every) { if (homeParked()) solRead(); sol.timer = setTimeout(solTick, every * 1000); }
+    if (currentPage === 'solar' && every) { if (homeParked() || apxSupports('kelly')) solRead(); sol.timer = setTimeout(solTick, every * 1000); }
   }
   const solBits = (v, names) => names.filter((_, i) => (v >> i) & 1);
   function solHex(bytes, req) {   // MBAP + PDU, field by field
@@ -2058,7 +2204,7 @@
     const bytes = await KF.request(req);
     const xid = rfSendContainer(bytes, `weather for ${where.label || 'my repeater'}`);
     if (!xid) return;
-    wx.ask = { xid, at: Date.now(), phase: 'asking', bytes: bytes.length, label: where.label || 'your repeater' };
+    wx.ask = { xid, at: Date.now(), phase: 'asking', bytes: sstvLink.tx.get(xid).data.length, label: where.label || 'your repeater' };
     wxSfx('send');
     dirty('weather');
   }
@@ -2072,10 +2218,12 @@
   function wxReceived(j, r) {
     const a = wx.ask; wx.ask = null;
     if (j.error) { wx.error = j.error; wxSfx('err'); toast('🌦', 'Weather', j.error, 'bad'); dirty('weather'); return; }
-    j.got = Date.now(); j.air = { bytes: r.data.length, secs: a ? (Date.now() - a.at) / 1000 : null, chunks: r.info ? r.info.nchunks : null };
+    wx.error = '';
+    j.got = Date.now(); j.air = { bytes: r.wireBytes ?? r.data.length, secs: a ? (Date.now() - a.at) / 1000 : null, chunks: r.info ? r.info.nchunks : null };
+    if (r.smallResult) j.air.smallResult = true;
     wx.data = j; wx.shown = 0;
     store.set('wxLast', j);
-    addEvent('data', `Weather for ${j.place} over P25: ${r.data.length} B, ${j.air.secs ? j.air.secs.toFixed(1) + ' s' : ''} via ${j.via || '?'}`);
+    addEvent('data', `Weather for ${j.place} over P25: ${j.air.bytes} B, ${j.air.secs ? j.air.secs.toFixed(1) + ' s' : ''} via ${j.via || '?'}`);
     wxSfx('arrive'); setTimeout(() => wxSfx(wxKind(j.now.code)), 700);
     if (currentPage !== 'weather') toast(wxIcon(j.now.code, j.now.day), `${j.place}: ${Math.round(j.now.t)}°C`, WX_TXT[j.now.code] || '', 'good', () => showPage('weather'));
     dirty('weather');
@@ -2616,7 +2764,8 @@
     $('#wx-sun').textContent = `${d.sun[0]} · ${d.sun[1]}`;
     $('#wx-alerts').innerHTML = (d.alerts || []).map(x => `<div class="wx-alert">⚠️ ${esc(x)}</div>`).join('');
     const air = d.air || {};
-    $('#wx-air').textContent = air.bytes ? `${air.bytes} B over P25 in ${air.chunks || '?'} chunk${air.chunks === 1 ? '' : 's'}${air.secs ? ` · ${air.secs.toFixed(1)} s from asking` : ''} · via ${d.via || '?'}` : '';
+    const wire = air.smallResult ? 'one APX datagram' : `${air.chunks || '?'} chunk${air.chunks === 1 ? '' : 's'}`;
+    $('#wx-air').textContent = air.bytes ? `${air.bytes} B over P25 in ${wire}${air.secs ? ` · ${air.secs.toFixed(1)} s from asking` : ''} · via ${d.via || '?'}` : '';
     if (fresh) {
       // next 24 h: temperature line + rain bars
       const hrs = d.hours.slice(0, 24), W = 720, Hh = 178, padX = 18, top = 24, bot = 100;   // line 24-100, icons 122, rain band 132-152, hours 172
@@ -3233,7 +3382,7 @@
   }
   function renderSstv() {
     const tx = [...sstvLink.tx.values()].sort((a, b) => b.started - a.started)[0], rx = [...sstvLink.rx.values()].filter(r => r.state === 'receiving' && !r.ignored).sort((a, b) => b.started - a.started)[0];
-    let st = 'idle', pct = 0, detail = sstvActive ? 'Radio in P25 Transparent for the transfer…' : 'Pictures go to the P25X dashboard, or through it to the radio in To.';
+    let st = 'idle', pct = 0, detail = sstvActive ? (apxLink() ? 'Transferring over APX packet data…' : 'Radio in P25 Transparent for the transfer…') : 'Pictures go to the P25X dashboard, or through it to the radio in To.';
     if (tx && (tx.state === 'sending' || tx.state === 'waiting')) {
       st = chanBusy() ? 'channel busy' : tx.state === 'waiting' ? 'waiting for gateway' : 'sending'; pct = 100 * tx.sent.size / tx.chunks.length;
       detail = `${chanBusy() ? 'Channel in use -- waiting for it to clear. ' : ''}Sending ${tx.data.length} B: chunk ${tx.sent.size}/${tx.chunks.length}${tx.resent ? `, ${tx.resent} resent` : ''}${tx.rounds ? `, round ${tx.rounds}` : ''}`;
@@ -3297,7 +3446,7 @@
   const TSBK_FOR = { 1: (d, me) => C.tsbk.callAlert(d, me), 2: (d, me) => C.tsbk.radioCheck(d, me),
     6: (d, me, p) => C.tsbk.messageUpdate(d, me, +p), 7: (d, me) => C.tsbk.statusQuery(d, me), 8: (d, me, p) => C.tsbk.statusUpdate(d, me, +p) };
   async function p25Service(n, id, param, label) {
-    if (settings.home === 'transparent' && (n === 8 || n === 6)) {   // status / preset as Kelly frames
+    if ((apxLink() || settings.home === 'transparent') && (n === 8 || n === 6)) {   // status / preset as Kelly frames
       const text = n === 6 ? presetText(+param) : (statusLabels[+param - 1] || CP_STATUS[+param - 1] || '');   // our wording, so the dashboard shows it
       const ok = await sendKellyFrame(C.KellyFrame.status(id, state.settingsSelf() || 0, nextSeq(), +param, n === 6, text), `${label} (Kelly frame)`);
       return { ok: !!ok, replies: [] };
@@ -3401,7 +3550,35 @@
   // escape until its transmission is over -- an escape 3.7 s after the write failed, one after the
   // repeater's copy had come back out of the serial port + 2 s quiet worked. So: wait for that
   // copy (max 4 s -- unconfirmed to the gateway never echoes), 2.5 s quiet both ways, esc×3; flush + retry once.
-  const radioCaps = () => ((activeProfile().p || {}).caps) || {};
+  const radioCaps = () => apxLink() ? { kellyData: apxSupports('kelly'), extmsg: false } : ((activeProfile().p || {}).caps) || {};
+
+  async function sendApxFrame(link, family, bytes, label, stillPending) {
+    if (link !== apxLink() || !link.supports(family) || !KellyLicense.allows() || !KellyEnt.check('p25.gateway', label)) return false;
+    try {
+      const result = await link.send(family, bytes, stillPending);
+      if (link !== apxLink()) return false;
+      if (result.status === 'cancelled') return false;
+      const batch = family === 'sstv_batch';
+      if (result.ok && result.status === (batch ? 'datagram_sent' : 'gateway_envelope_received')) {
+        const raw = String.fromCharCode(...bytes);
+        state.stats.sent++; logPacket('tx', raw, `${label} (${batch ? 'APX datagram sent' : 'APX gateway receipt'})`); packetSfx('tx', bytes);
+        return true;
+      }
+      addEvent('error', batch ? `${label}: APX send incomplete` : `${label}: no APX gateway receipt`);
+    } catch (error) {
+      if (link === apxLink()) {
+        addEvent('error', `${label}: ${error.message}`);
+        toast('📻', 'APX data unavailable', error.message, 'bad');
+      }
+    }
+    return false;
+  }
+
+  function sendApxKellyFrame(link, frame, label) {
+    const length = 6 + frame.charCodeAt(3);
+    if (frame.length !== length && (frame.length !== length + 1 || !frame.endsWith('\r'))) return Promise.resolve(false);
+    return sendApxFrame(link, 'kelly', Uint8Array.from(frame.slice(0, length), ch => ch.charCodeAt(0)), label);
+  }
   let kellyBusy = false, trRxAt = 0, trRxBytes = 0;
   async function quietThen(t0, ms) { while (Date.now() - Math.max(trRxAt, t0) < ms) await sleep(150); }
   async function sendKellyFrame(frame, label) {
@@ -3409,6 +3586,7 @@
       if (KellyEnt.messaging) toast('🔒', 'Members only', KellyEnt.REFUSAL_TEXT, 'bad');
       return false;
     }
+    if (apxLink()) return sendApxKellyFrame(apxLink(), frame, label);
     if (settings.home === 'transparent') {   // parked: straight out (back home first if stepped out)
       if (state.conn.mode === 'command' && !kellyBusy) await enterTransparentHome();
       if (state.conn.mode === 'transparent') return homeWrite(frame, label);
@@ -3592,16 +3770,20 @@
       if (!got.length) { homeBuf.splice(0, 1); continue; }   // bad CRC: resync past the magic
       packetSfx('rx', homeBuf.slice(0, end));
       homeBuf.splice(0, end);
-      got.forEach(homeFrame);
+      got.forEach(f => homeFrame(f));
     }
     if (homeBuf.length > 4096) homeBuf = homeBuf.slice(-512);
   }
-  function homeFrame(f) {
+  function homeFrame(f, apx = null) {
     const me = state.settingsSelf(), gw = +settings.relayId || 5059999;
     const forMe = d => d !== gw && (!me || d === me);
-    if (['welcome', 'msg', 'ack', 'loc'].includes(f.type) && (f.dst === undefined || forMe(f.dst))) gatewayHeard();
+    const answer = (frame, label) => setTimeout(() => {
+      if (apx) sendApxKellyFrame(apx, frame, label);
+      else homeWrite(frame, label);
+    }, 800);
+    if (!apx && ['welcome', 'msg', 'ack', 'loc'].includes(f.type) && (f.dst === undefined || forMe(f.dst))) gatewayHeard();
     if (f.type === 'welcome') {
-      if (!helloNonce || f.nonce !== helloNonce) return;
+      if (apx || !helloNonce || f.nonce !== helloNonce) return;
       helloNonce = 0;
       if (state.selfId !== f.dst) {
         state.selfId = f.dst;
@@ -3612,16 +3794,16 @@
       csAuto();   // off for a while? catch up on today's calls
       dirty('top', 'messages');
     } else if (f.type === 'msg' && forMe(f.dst)) {
-      setTimeout(() => homeWrite(C.KellyFrame.ack(gw, me || 0, f.seq), `ACK #${f.seq}`), 800);   // even a repeat: our first ACK may be lost
+      answer(C.KellyFrame.ack(gw, me || 0, f.seq), `ACK #${f.seq}`);   // even a repeat: our first ACK may be lost
       if (!p25Once(`m${f.src}|${f.seq}|${f.text}`, 60000)) return;
-      addMessage({ dir: 'in', peer: f.src, text: f.text });
+      addMessage({ dir: 'in', peer: f.src, text: f.text, ...(apx && { via: 'APX data' }) });
     } else if (f.type === 'ack' && forMe(f.dst)) markAck(f.src);
     else if (f.type === 'status' && forMe(f.dst)) { if (p25Once(`s${f.src}|${f.seq}`, 60000)) addStatus({ dir: 'in', from: f.src, to: me, code: f.code }); }
     else if (f.type === 'preset' && forMe(f.dst)) { if (p25Once(`p${f.src}|${f.seq}`, 60000)) addMessage({ dir: 'in', peer: f.src, preset: f.code, text: presetText(f.code) }); }
     else if (f.type === 'loc' && forMe(f.dst)) {
       // ACK a final answer (not "polling"), even a repeat, so the gateway stops resending it. dst = the
       // located radio, not the gateway -- that's how the gateway tells it from a MSG ACK.
-      if (f.status !== 3) setTimeout(() => homeWrite(C.KellyFrame.ack(f.target, me || 0, f.seq), `ACK LOC ${f.target}`), 800);
+      if (f.status !== 3) answer(C.KellyFrame.ack(f.target, me || 0, f.seq), `ACK LOC ${f.target}`);
       onLoc(f);
     }
     else if (f.type === 'bulletin' && (f.dst === 0xFFFFFF || forMe(f.dst))) addBulletin({ id: f.id, urgent: f.urgent, text: f.text, expiresMin: f.expiresMin, via: 'Kelly frame' });    else if (f.type === 'modbus' && forMe(f.dst)) solOnModbus(f);
@@ -3769,7 +3951,7 @@
   // ------------------------------------------------------------------ PTT
   let pttTimer = null, pttStart = 0, pttRaf = 0;
   async function pttPress() {
-    if (state.radio.tx || !transport) return;
+    if (state.radio.tx || !transport || apxLink()) return;
     const ccr = state.conn.mode === 'ccr';
     if (state.conn.mode !== 'command' && !ccr) { toast('📻', 'PTT needs the radio in Command or CCR mode'); return; }
     state.radio.tx = true; state.pttByKelly = true; pttStart = Date.now(); beep('tx');
@@ -3812,8 +3994,14 @@
 
   // ===================================================================== UI
   let currentPage = 'dashboard';
+  const APX_TAIT_PAGES = new Set(['radio', 'monitor', 'developer', 'codeplugs']);
+  const APX_SSTV_PAGES = new Set(['pbbs', 'rtty', 'share', 'web', 'weather', 'spacewx', 'cams', 'fires', 'insights', 'grid', 'dams', 'sstv']);
+  function apxPageUnavailable(page) {
+    return !!apxLink() && (APX_TAIT_PAGES.has(page) || (APX_SSTV_PAGES.has(page) && !apxSupports('sstv')));
+  }
   function showPage(p) {
     if (!$('#page-' + p)) return;
+    if (apxPageUnavailable(p)) p = 'messages';
     let locked = false;     // REFUSAL 'message': a gateway page this copy lacks opens its locked card (entitlements.js lock())
     if (PAGE_ENT[p] && !KellyEnt.check(PAGE_ENT[p], 'showPage ' + p)) {
       if (KellyEnt.messaging && $('#page-' + p + '-locked')) locked = true; else p = 'dashboard';
@@ -3827,7 +4015,7 @@
     if (p === 'bulletins') { clearBadge('bulletins'); markBulletinsRead(); }
     if (p === 'messages' && state.conv != null) { delete state.unreadConv[String(state.conv)]; }
     if (p === 'messages') recountMsgBadge();
-    if (p === 'gps') setTimeout(() => { initBigMap(); bigMap && bigMap.invalidateSize(); renderTracks(); }, 30);
+    if (p === 'gps') setTimeout(() => { initBigMap(); bigMap && bigMap.invalidateSize(); renderTracks(); renderMcTracks(); if (mct.opt.auto && (!mct.d || Date.now() - mct.d.at > 120000)) mctLoad(true); }, 30);
     if (p === 'gps' && (!trk.d || Date.now() - trk.d.at > TRK_AUTO_MS)) setTimeout(() => trkAsk(true), 1500);
     if (p === 'weather') { wx.shown = 0; dirty('weather'); }   // redraw + restart the sky
     if (p === 'mesh') setTimeout(() => dirty('mesh'), 30);
@@ -3878,14 +4066,16 @@
     const caps = radioCaps(), deaf = c.connected && c.mode === 'command' && caps.extmsg === false && settings.home === 'command';
     $('#rx-hint').hidden = !deaf;
     const led = $('#conn-led'), parked = homeParked();
-    led.className = 'led ' + (c.connected ? (c.mode === 'command' || c.mode === 'ccr' || parked ? 'on' : c.mode === 'transparent' ? 'warn' : 'err') : '');
+    led.className = 'led ' + (c.connected ? (['command', 'ccr', 'apx'].includes(c.mode) || parked ? 'on' : c.mode === 'transparent' ? 'warn' : 'err') : '');
     $('#conn-label').textContent = c.connected ? c.label : 'Not connected';
     const mc = $('#mode-chip');
-    const modeTxt = { offline: 'OFFLINE', unknown: 'PROBING', command: 'CCDI', transparent: 'TRANSPARENT', ccr: 'CCR', silent: 'NO REPLY' }[c.mode] || c.mode;
+    const apxIdle = c.mode === 'apx' && apxLink()?.leaseExpired;
+    const modeTxt = { offline: 'OFFLINE', unknown: 'PROBING', command: 'CCDI', transparent: 'TRANSPARENT', ccr: 'CCR', silent: 'NO REPLY', apx: apxIdle ? 'APX IDLE' : 'APX DATA' }[c.mode] || c.mode;
     mc.textContent = (c.type === 'demo' && c.connected ? 'DEMO · ' : '') + (parked ? 'HOME · MIC FREE' : modeTxt) + (replyUntil && c.mode === 'ccr' ? ' · AWAITING REPLY' : '')
       + (settings.home === 'transparent' && c.mode === 'command' && returnTimer ? ' · BACK HOME SOON' : '');
-    mc.title = parked ? 'Parked in P25 Transparent: the mic, PTT and channel knob are yours; Kelly sends and receives Kelly frames' : '';
-    mc.className = 'chip ' + ({ command: 'cmd', transparent: 'trans', ccr: 'ccr' }[c.mode] || '');
+    const idleDetail = apxIdle ? 'APX data will renew when you next send a request' : '';
+    mc.title = parked ? 'Parked in P25 Transparent: the mic, PTT and channel knob are yours; Kelly sends and receives Kelly frames' : idleDetail;
+    mc.className = 'chip ' + ({ command: 'cmd', transparent: 'trans', ccr: 'ccr', apx: 'cmd' }[c.mode] || '');
     $('#top-model').textContent = r.model || (c.connected ? 'Tait radio' : '—');
     $('#top-serial').textContent = r.serial ? `S/N ${r.serial}` : '';
     $('#top-chan').textContent = r.channel != null ? `${r.zone != null ? r.zone + '·' : ''}${r.channel}` : '—';
@@ -3894,8 +4084,9 @@
     $('#top-bars').title = r.rssi != null ? `RSSI ${r.rssi.toFixed(1)} dBm` : parked ? 'RSSI is not read while parked in Transparent home (Data › Read now steps out for it)' : 'RSSI';
     $('#lamp-rx').classList.toggle('on', r.rx); $('#lamp-tx').classList.toggle('on', r.tx);
     document.body.classList.toggle('tx-on', r.tx); document.body.classList.toggle('rx-on', r.rx);
-    $('#a-conn-state').textContent = c.connected ? modeTxt : 'offline';
-    $('#a-conn-state').className = 'tag ' + (c.mode === 'command' ? 'ok' : c.connected ? 'warn' : '');
+    $('#a-conn-state').textContent = apxConnecting ? 'WAITING FOR APX GATEWAY' : c.connected ? modeTxt : 'offline';
+    $('#a-conn-state').title = apxConnecting ? 'Allow up to a minute for the first reply. Voice calls can delay packet data.' : idleDetail;
+    $('#a-conn-state').className = 'tag ' + (!apxIdle && ['command', 'apx'].includes(c.mode) ? 'ok' : c.connected ? 'warn' : '');
     $('#h-link').textContent = `${state.stats.ok} / ${state.stats.err}`;
     $('#ccr-state').textContent = c.mode === 'ccr' ? 'CCR ACTIVE' : 'not in CCR'; $('#ccr-state').className = 'tag ' + (c.mode === 'ccr' ? 'hot' : '');
     $('#tr-state').textContent = c.mode === 'transparent' ? 'transparent' : 'command';
@@ -3928,7 +4119,7 @@
     const f = r.rssi != null ? rssiFrac(r.rssi) : 0;
     $('#smeter-needle').style.transform = `rotate(${-90 + f * 180}deg)`;
     $('#smeter-arc').setAttribute('stroke-dashoffset', 283 * (1 - f));
-    $('#d-model').textContent = r.model ? `Tait ${r.model}` : (c.connected ? 'Tait radio' : 'No radio connected');
+    $('#d-model').textContent = apxLink() ? (c.connected ? 'Motorola APX' : 'APX disconnected') : (r.model ? `Tait ${r.model}` : (c.connected ? 'Tait radio' : 'No radio connected'));
     $('#d-serial').textContent = r.serial ? `Serial ${r.serial}${r.ccdi ? ` · CCDI ${r.ccdi}` : ''}` : (c.connected ? c.label : 'Connect over serial, IP or try the demo radio');
     $('#h-temp').textContent = r.paTemp != null ? `${r.paTemp} °C` : (r.paMv != null ? `${r.paMv} mV` : '—');
     $('#h-fwd').textContent = r.fwd != null ? `${r.fwd} mV` : unsupported(C.cmd.cctm('318')) ? 'n/a' : '—';
@@ -4110,9 +4301,18 @@
   async function insAsk(auto) {
     if (ins.ask || (auto && (!state.conn.connected || rfBusy()))) return;
     ins.error = '';
+    const ask = { xid: 0, at: Date.now(), auto };
+    ins.ask = ask; dirty('insights');
     const d = ins.d, req = { op: 'insights', ...(d && d.at && Date.now() - d.at < 47 * 3600000 ? { since: d.at - 300000 } : {}) };
-    const xid = rfSendContainer(await KF.request(req), 'asking the gateway for Insights');
-    ins.ask = xid ? { xid, at: Date.now(), auto } : null;
+    try {
+      const bytes = await KF.request(req);
+      if (ins.ask !== ask) return;
+      const xid = rfSendContainer(bytes, 'asking the gateway for Insights');
+      if (xid) ask.xid = xid;
+      else ins.ask = null;
+    } catch (error) {
+      if (ins.ask === ask) { ins.ask = null; ins.error = error.message || 'Could not prepare the Insights request'; }
+    }
     dirty('insights');
   }
   function insEvent(e) {
@@ -4126,6 +4326,7 @@
   }
   function insReceived(j) {
     const auto = ins.ask && ins.ask.auto; ins.ask = null;
+    ins.error = '';
     const sites = j.sites || [], cut = Date.now() - 49 * 3600000;
     const fresh = (j.calls || []).map(([t, src, g, to, tenths, si, a]) => [t * 1000, src, g, to, (tenths || 0) / 10, sites[si] || '?', a ? 1 : 0]);
     const old = ins.d && j.since ? (ins.d.calls || []).filter(c => c[0] < j.since) : [];   // a full answer replaces them all
@@ -4213,10 +4414,12 @@
   }
   function renderInsights() {
     if (currentPage !== 'insights') return;
-    const d = ins.d;
+    const d = ins.d, rx = ins.ask && rfRx();
     $('#ins-sync').disabled = !!ins.ask;
     $('#ins-sync').textContent = ins.ask ? (ins.ask.delivered ? '📡 Gateway answering…' : '📡 Asking…') : '📡 Sync from gateway';
-    $('#ins-state').textContent = ins.error || (d ? `Synced ${fmtAgo(d.at)} over P25 packet data` : 'Not synced yet -- press Sync to fetch the network\'s Insights');
+    $('#ins-state').textContent = ins.error || (rx ? `Receiving Insights: ${rx.chunks.size} of ${rx.info.nchunks} parts. Voice calls can pause the transfer.`
+      : ins.ask ? (ins.ask.delivered ? 'Request received by the gateway; waiting for Insights. Voice calls can delay the reply.' : 'Sending Insights request over P25 packet data…')
+      : d ? `Synced ${fmtAgo(d.at)} over P25 packet data` : 'Not synced yet -- press Sync to fetch the network\'s Insights');
     $('#ins-state').style.color = ins.error ? 'var(--red)' : '';
     $$('#ins-zoom button').forEach(b => b.classList.toggle('on', +b.dataset.h === ins.zoom));
     const calls = (d && d.calls) || [], midnight = new Date().setHours(0, 0, 0, 0), today = calls.filter(c => c[0] >= midnight);
@@ -4285,7 +4488,8 @@
     let lastDay = '';
     th.innerHTML = thread.map(m => {
       const day = new Date(m.ts).toDateString(); const sep = day !== lastDay ? `<div class="day-sep">${day === new Date().toDateString() ? 'Today' : esc(day)}</div>` : ''; lastDay = day;
-      const st = m.dir === 'out' ? { sending: '⏳', sent: '✓', accepted: '✓', acked: '✓✓', failed: '⚠ not sent' }[m.state] || '' : '';
+      const st = m.dir === 'out' ? { sending: '⏳', sent: '✓', accepted: '✓', acked: '✓✓', failed: '⚠ not sent',
+        gateway: 'Gateway received', unconfirmed: 'Gateway receipt unavailable' }[m.state] || '' : '';
       return `${sep}<div class="bubble ${m.dir} ${m.preset ? 'preset' : ''} ${Date.now() - m.ts < 2000 ? 'new' : ''}">${m.preset ? '📨 ' : ''}${esc(m.text)}<small>${fmtTime(m.ts)}${m.preset ? ` · preset ${m.preset}` : ''}<span class="state">${st}</span></small></div>`;
     }).join('') || `<div class="day-sep">${peer != null ? 'No messages yet -- say hi 👋' : 'Pick a conversation on the left, or type a radio ID below'}</div>`;
     if (atBottom || thread.length < 30) th.scrollTop = th.scrollHeight;
@@ -4297,17 +4501,18 @@
     if (dest == null && !aprsTo) { toast('❓', 'Who to?', 'A radio ID, a directory alias, or an APRS callsign (e.g. VK2ABC-7)', 'bad'); $('#m-dest').focus(); return; }
     if (!text) return;
     if (aprsTo) { await sendAprsText(aprsTo, text); return; }
-    const caps = radioCaps(), viaKelly = caps.kellyData && caps.extmsg === false;
+    const apx = apxLink(), caps = radioCaps(), viaKelly = caps.kellyData && caps.extmsg === false;
     if (caps.extmsg === false && !caps.kellyData) { toast('⚠️', "This radio can't send text", 'Its codeplug refuses CCDI text and it has no usable Transparent mode', 'bad'); return; }
     let parts;
     try { parts = viaKelly ? C.KellyFrame.text(dest, text) : C.externalMessage(dest, text); } catch (e) { toast('✂️', 'Message too long', e.message, 'bad'); return; }
     const m = addMessage({ dir: 'out', peer: dest, text });
-    state.lastOutExt = m; state.conv = dest; $('#m-text').value = ''; updateCount();
+    if (!apx) state.lastOutExt = m;
+    state.conv = dest; $('#m-text').value = ''; updateCount();
     if (viaKelly) {
       const ok = await sendKellyFrame(parts, `Text to ${dest}`);
-      m.state = ok ? 'sent' : 'failed'; m.via = 'P25X Reflector'; saveSoon('messages'); dirty('messages');
-      addEvent('data', `Message to ${unitLabel(dest)} (P25 Transparent): ${text}`, dest);
-      if (ok && dest !== +settings.relayId) listenForReply();   // the P25X Reflector forwards it; the reply comes back via the gateway
+      markKellyText(m, ok, apx);
+      addEvent('data', `Message to ${unitLabel(dest)} (${apx ? 'APX data' : 'P25 Transparent'}): ${text}`, dest);
+      if (!apx && ok && dest !== +settings.relayId) listenForReply();   // the P25X Reflector forwards it; the reply comes back via the gateway
       return;
     }
     const res = await send(parts, { label: 'Send message' });
@@ -4319,20 +4524,25 @@
   }
   // A text to a P25 radio from code (the Mesh page's Mesh -> P25 bridge): the same path as Send above, no form.
   async function sendTextTo(dest, text) {
-    const caps = radioCaps(), viaKelly = caps.kellyData && caps.extmsg === false;
+    const apx = apxLink(), caps = radioCaps(), viaKelly = caps.kellyData && caps.extmsg === false;
     if (caps.extmsg === false && !caps.kellyData) return false;
     let parts;
     try { parts = viaKelly ? C.KellyFrame.text(dest, text) : C.externalMessage(dest, text); } catch { return false; }
     const m = addMessage({ dir: 'out', peer: dest, text });
-    if (viaKelly) { const ok = await sendKellyFrame(parts, `Text to ${dest}`); m.state = ok ? 'sent' : 'failed'; m.via = 'P25X Reflector'; saveSoon('messages'); dirty('messages'); return ok; }
+    if (viaKelly) { const ok = await sendKellyFrame(parts, `Text to ${dest}`); markKellyText(m, ok, apx); return ok; }
     const res = await send(parts, { label: 'Send message' });
     if (m.state === 'sending') m.state = res.ok ? 'sent' : 'failed';
     saveSoon('messages'); dirty('messages');
     return m.state !== 'failed';
   }
+  function markKellyText(message, ok, apx) {
+    if (apx) { message.state = ok ? 'gateway' : 'unconfirmed'; message.via = 'APX data'; }
+    else { message.state = ok ? 'sent' : 'failed'; message.via = 'P25X Reflector'; }
+    saveSoon('messages'); dirty('messages');
+  }
   function updateCount() {
     const aprs = !!aprsDest($('#m-dest').value), t = $('#m-text').value;
-    const n = aprs ? t.length : new TextEncoder().encode(t).length, max = aprs ? APRS_TEXT_MAX : 160;
+    const n = aprs ? t.length : new TextEncoder().encode(t).length, max = aprs ? APRS_TEXT_MAX : apxLink() ? 237 : 160;
     $('#m-count').textContent = aprs ? `${n} / ${max} characters · APRS` : `${n} / ${max} bytes`; $('#m-count').style.color = n > max ? 'var(--red)' : '';
   }
   // An APRS message: "CALL text" to the P25X gateway (Kelly frame over Transparent, or CCDI text on
@@ -4340,13 +4550,15 @@
   async function sendAprsText(call, text) {
     if (text.length > APRS_TEXT_MAX) { toast('✂️', 'APRS messages are short', `${APRS_TEXT_MAX} characters max -- this one is ${text.length}`, 'bad'); return; }
     if (/[^\x20-\x7e]|[|~{]/.test(text)) { toast('✂️', 'Plain characters only', "APRS messages can't carry | ~ { or emoji", 'bad'); return; }
-    const gw = +settings.relayId || 5059999, body = `${call} ${text}`, caps = radioCaps();
+    const gw = +settings.relayId || 5059999, body = `${call} ${text}`, apx = apxLink(), caps = radioCaps();
     const m = addMessage({ dir: 'out', peer: call, text, aprs: true });
-    state.conv = call; state.lastOutExt = m; $('#m-text').value = ''; updateCount();
+    state.conv = call; if (!apx) state.lastOutExt = m;
+    $('#m-text').value = ''; updateCount();
     let ok;
     if (caps.kellyData && caps.extmsg === false) ok = await sendKellyFrame(C.KellyFrame.text(gw, body), `APRS to ${call}`);
     else { const parts = C.externalMessage(gw, body); ok = (await send(parts, { label: `APRS to ${call}` })).ok; }
-    if (m.state === 'sending') m.state = ok ? 'sent' : 'failed';
+    if (apx && m.state === 'sending') markKellyText(m, ok, apx);
+    else if (m.state === 'sending') m.state = ok ? 'sent' : 'failed';
     saveSoon('messages'); dirty('messages');
     addEvent('data', `APRS message to ${call}: ${text}`);
     if (ok) listenForReply();   // the APRS ACK and any answer come back as gateway texts
@@ -4400,8 +4612,9 @@
     const dest = tgMode ? (+settings.relayId || null) : resolveId($('#m-pid').value);
     if (dest == null) { toast('❓', tgMode ? 'Set a group relay ID in Admin' : 'Enter a radio ID or alias', '', 'bad'); return; }
     const m = addMessage({ dir: 'out', peer: dest, preset: n, text: presetText(n) + (tgMode ? ` (TG ${$('#m-pid').value || ''})` : '') });
-    const res = await p25Service(6, dest, n, `Preset ${n}`);
-    m.state = res.ok ? 'sent' : 'failed'; saveSoon('messages'); dirty('messages');
+    const apx = apxLink(), res = await p25Service(6, dest, n, `Preset ${n}`);
+    if (apx) markKellyText(m, res.ok, apx);
+    else { m.state = res.ok ? 'sent' : 'failed'; saveSoon('messages'); dirty('messages'); }
     if (res.ok && btn) { btn.classList.add('sent'); setTimeout(() => btn.classList.remove('sent'), 900); }
   }
 
@@ -4608,8 +4821,108 @@
     $('#trk-fit').onclick = () => { trk.fitted = false; trkDraw(true); };
     $('#trk-all').onclick = () => { const all = trkList(), anyShown = all.some(([k]) => !trk.hide[k]); all.forEach(([k]) => { if (anyShown) trk.hide[k] = 1; else delete trk.hide[k]; }); store.set('tracksHide', trk.hide); dirty('gps'); };
   }
+  // ---- GPS › MeshCore tracks · iGate log: the APRS iGate bridge's received-packet log (GET /api/igate/rx, the last
+  // 1-24 h, igateUI.rxLog) drawn as one dashed track per station. Every MeshCore position the iGate HEARD is in it --
+  // sent to APRS-IS or not (held by the privacy zone, offline, rate, refused) -- with the EXACT position, so it is
+  // drawn on this screen only and never stored or sent anywhere. Filled dot = sent to APRS-IS, hollow = not sent.
+  const mct = { d: null, error: '', busy: false, hide: store.get('mcTracksHide', {}), layer: null, timer: 0, fitted: true, opt: store.get('mcTracksOpt', { hours: 24, show: true, auto: false }) };
+  const MCT_COL = ['#ffb020', '#39ff88', '#ff3bd4', '#00e5ff', '#f0e442', '#a78bfa', '#ff6b6b', '#7bed9f', '#ff9f43', '#4dd0e1'];
+  const MCT_R = { sent: 'sent to APRS-IS', dry: 'dry run (not sent)', held: 'held (privacy zone)', offline: 'not sent: APRS-IS offline', off: 'not sent: iGate off',
+    rate: 'not sent: rate limit', duplicate: 'duplicate', late: 'not sent: too old', refused: 'refused' };
+  function mctRoute(r) {
+    if (r.hops == null && !r.path) return '';
+    if (r.hops === 0 && !r.path) return 'heard direct';
+    if (!r.path) return `${r.hops} hop${r.hops === 1 ? '' : 's'}`;
+    const via = r.via || [];
+    return `${r.path.length} hop${r.path.length === 1 ? '' : 's'}: ` + r.path.map((h, i) => `${esc(via[i] || '?')} [${esc(h)}]`).join(' › ');
+  }
+  function mctBuild(j) {
+    const by = {}, seen = new Set();
+    for (const r of (j && j.recs) || []) {
+      if (typeof r.lat !== 'number' || typeof r.lon !== 'number' || !r.src) continue;
+      const k = `${r.src}|${Math.round(r.t)}|${r.lat}|${r.lon}`;    // a history entry heard again in a retry counts once
+      if (seen.has(k)) continue; seen.add(k);
+      (by[r.src] || (by[r.src] = { call: r.src, pts: [] })).pts.push([r.t * 1000, r.lat, r.lon, r]);
+    }
+    for (const t of Object.values(by)) t.pts.sort((a, b) => a[0] - b[0]);
+    return by;
+  }
+  const mctList = () => Object.entries((mct.d && mct.d.tracks) || {}).sort((a, b) => b[1].pts[b[1].pts.length - 1][0] - a[1].pts[a[1].pts.length - 1][0]);
+  async function mctLoad(quiet) {
+    if (mct.busy) return;
+    if (!igateUI || !igateUI.rxLog) { mct.error = 'The APRS iGate page is not loaded in this Kelly'; dirty('gps'); return; }
+    mct.busy = true; mct.error = ''; dirty('gps');
+    try {
+      const hours = +mct.opt.hours || 24, j = await igateUI.rxLog(hours);
+      const first = !mct.d;
+      mct.d = { at: Date.now(), hours, count: j.count || 0, tracks: mctBuild(j) };
+      if (first || !quiet) mct.fitted = false;
+      if (!quiet) { const n = Object.keys(mct.d.tracks).length; toast('📒', `${n} MeshCore track${n === 1 ? '' : 's'}`, `from the iGate log, last ${hours} h`, 'good'); }
+    } catch (e) {
+      mct.error = /Failed to fetch|NetworkError/i.test(e.message) ? 'Can\'t reach the Kelly bridge -- the iGate log lives on the bridge your iGate runs on' : `iGate log: ${e.message}`;
+    }
+    mct.busy = false; dirty('gps');
+  }
+  function mctDraw(force) {
+    if (!bigMap || !window.L) return;
+    const sig = `${mct.d ? mct.d.at : 0}|${JSON.stringify(mct.hide)}|${mct.fitted}|${mct.opt.show}`;
+    if (!force && mct.layer && mct.drawn === sig && mct.map === bigMap) return;
+    if (mct.layer) mct.layer.remove();
+    mct.layer = L.layerGroup().addTo(bigMap); mct.map = bigMap;
+    const bounds = [];
+    if (mct.opt.show) mctList().forEach(([key, t], i) => {
+      if (mct.hide[key]) return;
+      const col = MCT_COL[i % MCT_COL.length], ll = t.pts.map(p => [p[1], p[2]]);
+      if (ll.length > 1) L.polyline(ll, { color: col, weight: 3, opacity: .85, dashArray: '8 6' }).addTo(mct.layer);
+      t.pts.forEach((p, k) => {
+        const r = p[3], end = k === t.pts.length - 1, sent = r.r === 'sent' || r.r === 'dry';
+        const bits = [MCT_R[r.r] || r.r || ''];
+        if (r.spd != null) bits.push(`${r.spd} km/h ${r.crs != null ? `${r.crs}°` : ''}`);
+        if (r.alt != null) bits.push(`alt ${r.alt} m`);
+        if (r.k === 'hist') bits.push('from track history');
+        const route = mctRoute(r);
+        L.circleMarker([p[1], p[2]], { radius: end ? 6 : 3.5, color: col, weight: end ? 2 : 1.5, fillColor: sent ? col : '#0b1430', fillOpacity: 1 })
+          .bindTooltip(`<b>${esc(t.call)}</b> ${fmtTime(p[0])} · 🔷 MeshCore<br>${esc(bits.filter(Boolean).join(' · '))}${route ? `<br>${route}` : ''}`).addTo(mct.layer);
+      });
+      bounds.push(...ll);
+    });
+    if (bounds.length && !mct.fitted) { bigMap.fitBounds(bounds, { padding: [20, 20], maxZoom: 15 }); mct.fitted = true; }
+    mct.drawn = `${mct.d ? mct.d.at : 0}|${JSON.stringify(mct.hide)}|${mct.fitted}|${mct.opt.show}`;
+  }
+  function renderMcTracks() {
+    $('#mct-load').disabled = mct.busy;
+    $('#mct-load').textContent = mct.busy ? '📒 Loading…' : (mct.d ? '📒 Reload' : '📒 Load log');
+    const list = mctList();
+    $('#mct-state').textContent = mct.error || (mct.d ? `${mct.d.count} packet${mct.d.count === 1 ? '' : 's'} in the last ${mct.d.hours} h · loaded ${fmtAgo(mct.d.at)} · filled dot = sent to APRS-IS`
+      : 'Everything your APRS iGate heard, from its log on the Kelly bridge. Exact positions -- this screen only.');
+    $('#mct-state').style.color = mct.error ? 'var(--red)' : '';
+    $('#mct-list').innerHTML = list.map(([key, t], i) => {
+      const a = t.pts[0][0], b = t.pts[t.pts.length - 1][0], sent = t.pts.filter(p => p[3].r === 'sent' || p[3].r === 'dry').length;
+      return `<li><label class="trk-row"><input type="checkbox" data-mct="${esc(key)}" ${mct.hide[key] ? '' : 'checked'}><i class="dash" style="color:${MCT_COL[i % MCT_COL.length]}"></i>
+        <span class="u-txt"><b>🔷 ${esc(t.call)}</b><small title="${t.pts.length} positions heard, ${sent} sent to APRS-IS">${t.pts.length} · ${fmtTime(a).slice(0, 5)}–${fmtTime(b).slice(0, 5)} · ${trkKm(t.pts).toFixed(1)} km · ${sent} sent</small></span></label></li>`;
+    }).join('') || (mct.d && !mct.error ? `<li class="empty dim">No MeshCore positions in the last ${mct.d.hours} h</li>` : '');
+    $('#mct-tools').hidden = !list.length;
+    mctDraw();
+  }
+  function mctTimer() {
+    clearInterval(mct.timer); mct.timer = 0;
+    if (mct.opt.auto) mct.timer = setInterval(() => { if (currentPage === 'gps' && !document.hidden) mctLoad(true); }, 120000);
+  }
+  function initMcTracks() {
+    const saveOpt = () => store.set('mcTracksOpt', mct.opt);
+    $('#mct-hours').value = String(mct.opt.hours); $('#mct-show').checked = !!mct.opt.show; $('#mct-auto').checked = !!mct.opt.auto;
+    $('#mct-load').onclick = () => mctLoad(false);
+    $('#mct-hours').onchange = e => { mct.opt.hours = +e.target.value; saveOpt(); if (mct.d) mctLoad(true); };
+    $('#mct-show').onchange = e => { mct.opt.show = e.target.checked; saveOpt(); mctDraw(true); };
+    $('#mct-auto').onchange = e => { mct.opt.auto = e.target.checked; saveOpt(); mctTimer(); if (mct.opt.auto && !mct.d) mctLoad(true); };
+    $('#mct-list').onchange = e => { const k = e.target.dataset.mct; if (k == null) return; if (e.target.checked) delete mct.hide[k]; else mct.hide[k] = 1; store.set('mcTracksHide', mct.hide); mctDraw(true); };
+    $('#mct-fit').onclick = () => { mct.fitted = false; mctDraw(true); };
+    $('#mct-kml').onclick = () => { if (igateUI && igateUI.rxSave) igateUI.rxSave('kml', +mct.opt.hours || 24); else toast('📒', 'No iGate in this Kelly', 'The APRS iGate page is not loaded', 'bad'); };
+    $('#mct-all').onclick = () => { const all = mctList(), anyShown = all.some(([k]) => !mct.hide[k]); all.forEach(([k]) => { if (anyShown) mct.hide[k] = 1; else delete mct.hide[k]; }); store.set('mcTracksHide', mct.hide); dirty('gps'); };
+    mctTimer();
+  }
   function renderGps() {
-    if (currentPage === 'gps') { renderTracks(); renderAprsNear(); }
+    if (currentPage === 'gps') { renderTracks(); renderMcTracks(); renderAprsNear(); }
     if (currentPage === 'dashboard') updateMiniMap();
     const us = Object.values(state.units).filter(u => u.fix).sort((a, b) => b.fix.t - a.fix.t);
     $('#g-count').textContent = us.length;
@@ -5211,7 +5524,7 @@
   // An add-on may own the radio port for a while: rxHook gets every received byte and send() refuses CCDI.
   function initAddons() {
     if (window.KellyTaitProgUI) KellyTaitProgUI({ $, state, settings, KF, toast, addEvent, download, confirmBox,
-      transport: () => transport, stopPolling, startPolling, stepOut, identify, resetParser: () => parser.reset(),
+      transport: () => apxLink() ? null : transport, stopPolling, startPolling, stepOut, identify, resetParser: () => parser.reset(),
       clearReturnTimer: () => clearTimeout(returnTimer), claimPort: fn => { rxHook = fn; }, releasePort: () => { rxHook = null; },
       portClaimed: () => !!rxHook });
   }
@@ -5329,11 +5642,35 @@
 
   function renderAdmin() {
     applyProfile();
+    renderApxAvailability();
     const r = state.radio;
     $('#a-model').textContent = r.model || '—'; $('#a-ccdi').textContent = r.ccdi || '—'; $('#a-serial').textContent = r.serial || '—';
     for (let i = 0; i < 4; i++) $('#a-v' + i).textContent = r.versions['0' + i] || '—';
     const lic = KellyLicense.status(r.serial);
     $('#a-license').innerHTML = `<b>🔐 Licence</b> · ${esc(lic.mode)} build<br><span class="small">${esc(lic.note)}</span><br><span class="dim small">Kelly Page will be licensed per radio serial number. Not enforced in this build.</span>`;
+  }
+
+  function renderApxAvailability() {
+    const link = apxLink(), apx = !!link;
+    const cap = $('#sv-cap'), apxCap = cap.querySelector('[data-apx-cap]');
+    apxCap.hidden = !apx;
+    for (const option of cap.options) option.disabled = apx ? option !== apxCap : option === apxCap;
+    if (apx && !cap.dataset.apx) { cap.dataset.apx = cap.value; cap.value = String(APX_TRANSFER_MAX); }
+    if (!apx && cap.dataset.apx) { cap.value = cap.dataset.apx; delete cap.dataset.apx; }
+    $$('#nav button[data-page]').forEach(button => button.classList.toggle('cap-off', apxPageUnavailable(button.dataset.page)));
+    $$('[data-apx-tait]').forEach(el => el.classList.toggle('cap-off', apx || settings.connType === 'apx'));
+    $$('#top-bars, .status-card .lcd-row, .status-card .lcd-big, .smeter-wrap, #d-wave, #health-tiles, #c-current-card, #g-myq, #g-poll, #g-send, [data-mode^="rf-"]').forEach(el => el.classList.toggle('cap-off', apx));
+    $('#top-chan').closest('.chip').classList.toggle('cap-off', apx);
+    $('#top-tg').closest('.chip').classList.toggle('cap-off', apx);
+    $('#d-rssi-chart').closest('.card').classList.toggle('cap-off', apx);
+    $('#c-dial').closest('.card').classList.toggle('cap-off', apx);
+    const tabs = $$('[data-tabs="data"] [data-tab="telemetry"], [data-tabs="data"] [data-tab="p25data"]');
+    for (const tab of tabs) {
+      if (apx && tab.classList.contains('on')) $('[data-tabs="data"] [data-tab="raw"]').click();
+      tab.classList.toggle('cap-off', apx);
+    }
+    const names = [['kelly', 'Kelly frames'], ['sstv', 'SSTV and Kelly files'], ['dnp3', 'DNP3']];
+    $('#a-apx-families').textContent = link?.connected ? `Radio ${link.radioId} · ${names.filter(([family]) => link.supports(family)).map(([, name]) => name).join(', ')}` : '';
   }
   function renderJson() {
     if (currentPage !== 'developer') return;
@@ -5524,7 +5861,7 @@
     $('#nav-find').oninput = navFind;
     $('#nav-find').onkeydown = e => {
       if (e.key === 'Escape') { e.target.value = ''; navFind(); e.target.blur(); }
-      if (e.key === 'Enter') { const b = $('#nav button[data-page]:not([hidden]):not([data-ent-hidden])'); if (b) { showPage(b.dataset.page); e.target.value = ''; navFind(); } }
+      if (e.key === 'Enter') { const b = $('#nav button[data-page]:not([hidden]):not([data-ent-hidden]):not(.cap-off)'); if (b) { showPage(b.dataset.page); e.target.value = ''; navFind(); } }
     };
     new MutationObserver(ms => { if (ms.some(m => !m.target.classList.contains('nav-grp'))) renderNavGroups(); }).observe($('#nav'), { subtree: true, attributes: true, attributeFilter: ['class'] });
     document.addEventListener('click', e => {
@@ -5643,7 +5980,7 @@
     initSvViewer();
     $('#als-sync').onclick = alsAsk;
     $('#dsy-sync').onclick = dsyAsk;
-    initInsights(); initTracks(); initAprsNear();
+    initInsights(); initTracks(); initMcTracks(); initAprsNear();
     // Meshtastic page: js/mesh.js gets Kelly's helpers; it calls sendTextTo for Mesh -> P25 and addMessage calls its onP25Text
     if (window.KellyMeshUI && window.KellyMesh) {
       meshUI = window.KellyMeshUI({ $, $$, esc, settings, store, saveSoon, toast, addEvent, dirty, showPage, audioCtx, makeMap, fmtAgo, unitName, fxLoop,
@@ -6070,7 +6407,7 @@
     $('#tr-escape').onclick = escapeToCommand;
     // Raw bytes typed while in Transparent mode go on air as data; escapes (zzz / +++) and bare CRs always pass.
     const rawDataOk = (s, where) => /^[z+\r\n]*$/.test(s) || KellyEnt.check('p25.transparent', where);
-    $('#tr-send').onclick = async () => { const t = $('#tr-text').value; if (!t || !transport) return; if (!rawDataOk(t, 'tr-send')) { $('#tr-text').value = ''; return; } await transport.write(t); trLog('tx', t); logPacket('tx', t, 'transparent data'); packetSfx('tx', t); $('#tr-text').value = ''; };
+    $('#tr-send').onclick = async () => { const t = $('#tr-text').value; if (!t || !transport || apxLink()) return; if (!rawDataOk(t, 'tr-send')) { $('#tr-text').value = ''; return; } await transport.write(t); trLog('tx', t); logPacket('tx', t, 'transparent data'); packetSfx('tx', t); $('#tr-text').value = ''; };
 
     // ---- developer
     const hist = []; let hIdx = 0;
@@ -6191,8 +6528,10 @@
       const b = e.target.closest('[data-preset]'); if (!b) return;
       const id = quickDest(), n = +b.dataset.preset; if (id == null) { toast('❓', 'Who to?', 'A radio ID or alias -- empty = the P25X gateway', 'bad'); return; }
       const m = addMessage({ dir: 'out', peer: id, preset: n, text: presetText(n) });
-      const r = await p25Service(6, id, n, `Preset ${n}`);
-      m.state = r.ok ? 'sent' : 'failed'; saveSoon('messages'); dirty('messages', 'dash');
+      const apx = apxLink(), r = await p25Service(6, id, n, `Preset ${n}`);
+      if (apx) markKellyText(m, r.ok, apx);
+      else { m.state = r.ok ? 'sent' : 'failed'; saveSoon('messages'); }
+      dirty('messages', 'dash');
       if (r.ok) { b.classList.add('sent'); setTimeout(() => b.classList.remove('sent'), 900); }
     };
     const quickText = () => {
@@ -6210,7 +6549,11 @@
     $('#a-baud').onchange = () => { settings.baud = +$('#a-baud').value; saveSoon('settings'); };
     $('#a-flow').onchange = () => { settings.flow = $('#a-flow').value; saveSoon('settings'); };
     $('#a-url').onchange = () => { settings.url = $('#a-url').value.trim(); saveSoon('settings'); };
-    $('#a-connect').onclick = () => connect(settings.connType);
+    $('#a-connect').onclick = async () => {
+      const button = $('#a-connect');
+      button.disabled = true;
+      try { await connect(settings.connType); } finally { button.disabled = false; }
+    };
     $('#a-disconnect').onclick = () => { if (settings.radioResume) { settings.radioResume = false; saveSoon('settings'); } disconnect(); };   // the user's own Disconnect: don't reconnect next time
     $('#a-identify').onclick = () => identify();
     const bindSetting = (sel, key, num) => { const el = $(sel); el.value = settings[key] ?? ''; el.onchange = () => { settings[key] = num ? +el.value : el.value.trim(); saveSoon('settings'); dirty('all'); }; };
@@ -6320,6 +6663,7 @@
     settings.connType = t; saveSoon('settings');
     $$('#a-type button').forEach(b => b.classList.toggle('on', b.dataset.type === t));
     $$('[data-for]').forEach(d => d.hidden = d.dataset.for !== t);
+    renderApxAvailability();
   }
   function download(name, text, type = 'application/json') {
     const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click();
@@ -6439,7 +6783,7 @@
   function navFind() {   // quick find: filters the menu by name; Enter opens the first match, Esc clears
     const q = $('#nav-find').value.trim().toLowerCase();
     $$('#nav button[data-page]').forEach(b => { b.hidden = !!q && !b.textContent.toLowerCase().includes(q) && !b.dataset.page.includes(q); });
-    $$('#nav .nav-grp').forEach(sec => { sec.classList.toggle('empty', !!q && !sec.querySelector('button[data-page]:not([hidden]):not([data-ent-hidden])')); });
+    $$('#nav .nav-grp').forEach(sec => { sec.classList.toggle('empty', !!q && !sec.querySelector('button[data-page]:not([hidden]):not([data-ent-hidden]):not(.cap-off)')); });
     renderNavGroups();
   }
   const NAV_ALL = ['dashboard', 'radio', 'calls', 'messages', 'bulletins', 'pbbs', 'rtty', 'share', 'web', 'status', 'gps', 'weather', 'spacewx', 'iss', 'cams', 'fires', 'solar', 'grid', 'dams', 'dnp3', 'ble', 'mesh', 'igate', 'insights', 'directory', 'aliases', 'codeplugs', 'monitor', 'data', 'sstv', 'developer', 'admin'];
@@ -6615,7 +6959,7 @@
   // ?connect=ip / ?demo / the keeper don't set radioResume.
   async function resumeRadio() {
     const g = settings.radioLast;
-    if (!g || state.conn.connected || !settings.radioResume) return;
+    if (!g || settings.connType === 'apx' || state.conn.connected || !settings.radioResume) return;
     if (g.type === 'ip') {
       if (!g.url) return;
       settings.url = g.url; if ($('#a-url')) $('#a-url').value = g.url; setConnType('ip');

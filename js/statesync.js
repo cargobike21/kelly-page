@@ -16,7 +16,7 @@
  * window.KellyStateSync = { KEYS, merge, pull, push, enabled } */
 (function (root) {
   'use strict';
-  const KEYS = ['meshQuest', 'meshGold', 'meshQuest2', 'meshGold2', 'rttyQuest', 'fireQuest', 'issQuest', 'swQuest', 'bleGames'];
+  const KEYS = ['meshQuest', 'meshGold', 'meshQuest2', 'meshGold2', 'p25xAwards1', 'rttyQuest', 'fireQuest', 'issQuest', 'swQuest', 'bleGames'];
   const CAP = 500, DAY_KEYS = ['day', 'd'], MIN_KEYS = ['first', 'hops'], LOWER_BETTER = ['deep', 'rtt'];
   const LOCAL_ONLY = ['bleGames/fox'];
   const MAX_VALUE = 256 * 1024;

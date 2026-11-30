@@ -12,7 +12,8 @@
  * Clearing the site's data loses the browser key: that's just a new device, registered again.
  *
  * sign() signs only registration messages (PREFIXES), like the bridge, so the key can't be used for anything else.
- * window.KellyIdent = { PREFIXES, get() -> {pub, kind, fp, token?}, sign(bytes) -> Uint8Array(64), fingerprint(pub) }
+ * window.KellyIdent = { PREFIXES, get() -> {pub, kind, fp, token?, pending?}, sign(bytes) -> Uint8Array(64), fingerprint(pub),
+ *   bridgeToken(token), bridgePending(p), bridgeState() -> {token, pending} }
  */
 (function (root) {
   'use strict';
@@ -97,7 +98,7 @@
   async function load() {
     try {
       const j = await bridgeCall('');
-      if (j && j.pub) return { pub: j.pub, kind: 'bridge', fp: fingerprint(j.pub), token: j.token || '' };
+      if (j && j.pub) return { pub: j.pub, kind: 'bridge', fp: fingerprint(j.pub), token: j.token || '', pending: j.pending || null };
     } catch (e) { /* no bridge, or a bridge without an identity: the browser's own key */ }
     const rec = await browserKey();
     return { pub: rec.pub, kind: rec.kind, fp: fingerprint(rec.pub), rec };
@@ -106,7 +107,7 @@
   const KellyIdent = {
     PREFIXES,
     fingerprint,
-    get() { if (!current) current = load().catch(e => { current = null; throw e; }); return current.then(i => ({ pub: i.pub, kind: i.kind, fp: i.fp, token: i.token })); },
+    get() { if (!current) current = load().catch(e => { current = null; throw e; }); return current.then(i => ({ pub: i.pub, kind: i.kind, fp: i.fp, token: i.token, pending: i.pending })); },
     async sign(msg) {
       const m = typeof msg === 'string' ? enc(msg) : Uint8Array.from(msg);
       const head = new TextDecoder().decode(m.slice(0, 16));
@@ -122,6 +123,10 @@
     },
     // the bridge keeps the station's token (when the identity is the bridge's): kelly_ident.py /api/ident/token
     bridgeToken(token) { return token ? bridgeCall('/token', { method: 'POST', body: JSON.stringify({ token }) }) : bridgeCall('/token', { method: 'DELETE' }); },
+    // ... and the registration waiting for approval, so every page on the bridge (the keeper too) can collect the token
+    bridgePending(p) { return p ? bridgeCall('/pending', { method: 'POST', body: JSON.stringify(p) }) : bridgeCall('/pending', { method: 'DELETE' }); },
+    // the bridge's current token + pending, fresh (another page on the same bridge may have collected or removed a token)
+    async bridgeState() { const j = await bridgeCall(''); return { token: j.token || '', pending: j.pending || null }; },
   };
   root.KellyIdent = KellyIdent;
 })(window);

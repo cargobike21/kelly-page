@@ -13,8 +13,8 @@
  *   outPath       a contact's learned route TO them (contact frames), used up from the front by the repeaters.
  * Two-way proof (any one of these = the link worked both ways):
  *   ack           our DM's ACK came back (SEND_CONFIRMED, with the round trip in ms)
- *   path-updated  the node learned a route to them from their path-return -- they only send one after OUR packet
- *                 reached them (BaseChatMesh::onContactPathRecv)
+ *   path-updated  the node learned a route to them from their path-return. Ordinary DM traffic triggers it too, so it is
+ *                 NO LONGER a proof on its own (awards-spec 2.4); a go-for-gold request's own stages still are
  *   discovery     a path-discovery answer: our route to them AND theirs back (PUSH 0x8d)
  *   trace         MeshCore, repeaters / room servers only: a trace out to it and back (PUSH 0x89), an SNR per hop
  *   traceroute    Meshtastic: route towards + route back (mesh.js onTrace)
@@ -163,7 +163,7 @@
       if (e.kind === 'sent') { const a = ui.attempt; if (a && a.num === e.num && a.stage !== 'discover') { a.ack = e.ack; a.sentFlood = e.flood; a.timeout = e.timeout; } return; }
       if (e.kind === 'ack') { const num = e.ref && e.ref.to; if (num == null) return; const a = ui.attempt && ui.attempt.num === num ? ui.attempt : null; twoWay(num, a ? a.stage : 'ack', { rtt: e.rtt, out: a && a.stage === 'reverse' ? a.used : null, back: a && a.back }); if (a) finish(a, true); return; }
       if (e.kind === 'noack') { const a = ui.attempt; if (a && e.ref && e.ref.to === a.num) stageFailed(a, 'no ACK'); return; }
-      if (e.kind === 'path-updated') { S(e.num).pathAt = Date.now(); const a = ui.attempt; if (!a || a.num !== e.num) twoWay(e.num, 'path-return', {}); return; }
+      if (e.kind === 'path-updated') { S(e.num).pathAt = Date.now(); S(e.num).passiveAt = Date.now(); return; }   // passive path updates (ordinary DM traffic) are NOT a two-way proof (awards-spec 2.4); only our own go-for-gold request counts, and its stages report below
       if (e.kind === 'discovery') {
         const n = [...k.nodes()].find(x => x.key && x.key.startsWith(e.prefix)); if (!n) return;
         const a = ui.attempt && ui.attempt.num === n.num ? ui.attempt : null;
@@ -277,7 +277,8 @@
       // a Handshake proof (both ends are contacts): meshfun scores it -- hams only, once a day
       if (n.key && MUTUAL.has(how) && k.mutual) { try { k.mutual({ key: n.key, num, name: g.name, type: typeOf(n), how, at: now }); } catch { /* never breaks the mesh */ } }
       // the Golden Handshake: a contact-proven two-way with a ham's companion at 20 km+ CREDITED (no "new best" rule: B3)
-      const canGold = MUTUAL.has(how) && k.isDriver() && hamCompanion(n, hs);
+      // The Golden Packet is now the gateway-checked Golden Call (js/meshgold.js, awards-spec 3.5): no local, contact-based gold
+      const canGold = false && MUTUAL.has(how) && k.isDriver() && hamCompanion(n, hs);
       const ckm = canGold ? credited(n, km, g) : null, golden = ckm != null && ckm >= GOLD_KM();
       g.ckm = ckm; g.gold = golden;
       if (ui.attempt && ui.attempt.num === num) { ui.attempt.gold = golden; ui.attempt.ckm = ckm; }

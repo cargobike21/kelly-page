@@ -6,12 +6,16 @@ that's the kellypage user's home, so it's made on the member's own Pi, never at 
 raw 32-byte seed, mode 0600; it never leaves this machine and is never in a config export or /api/kelly-state.
 The page asks the bridge to sign; it signs only messages with one of PREFIXES (registration, auth, refresh), so the
 key can't be used to sign anything else. The bridge also keeps the station's registration token (token.txt, 0640),
-verified against this key, and hands its payload to kelly_ent.
+verified against this key, and hands its payload to kelly_ent. While a registration waits for approval it keeps that
+too (pending.json, {call, at}), so ANY page on this bridge -- the headless keeper included, not only the browser that
+sent the request -- collects the token when it's approved. Keeping a token clears it.
 
-  GET    /api/ident          {pub, kind: "bridge", token}         (404 when there's no identity)
+  GET    /api/ident          {pub, kind: "bridge", token, pending}   (404 when there's no identity)
   POST   /api/ident/sign     {msg: b64u}  -> {sig: b64u}          (403 for any other prefix)
   POST   /api/ident/token    {token}      -> {ok, payload} / 400 {error: reason code}
   DELETE /api/ident/token                 -> {ok}
+  POST   /api/ident/pending  {call, at}   -> {ok, pending}        (waiting for approval)
+  DELETE /api/ident/pending               -> {ok}
 This machine, or the bridge token (?token= / X-Kelly-Token) -- like /api/igate.
 Needs python3-cryptography; without it there's no bridge identity and the page uses its own browser key.
 """
@@ -42,6 +46,7 @@ class Ident:
         self.key = None
         self.pub = ""
         self.token = ""
+        self.pending = None   # {call, at}: registered online, waiting for approval
         if not self.dir or Ed25519PrivateKey is None:
             if self.dir:
                 log.info("no python3-cryptography: no bridge identity (the page uses its own key)")
@@ -71,6 +76,38 @@ class Ident:
                 self.set_token(t.read_text(encoding="utf-8").strip(), save=False)
             except (OSError, ValueError) as e:
                 log.info("stored token not used: %s", e)
+        p = self.dir / "pending.json"
+        if p.exists() and not self.token:
+            try:
+                self.pending = self._clean_pending(json.loads(p.read_text(encoding="utf-8")))
+            except (OSError, ValueError) as e:
+                log.info("stored pending registration not used: %s", e)
+
+    @staticmethod
+    def _clean_pending(p) -> dict:
+        """{call, at} only: a callsign (letters, digits, / and -, at most 12) and a time in ms; ValueError otherwise."""
+        if not isinstance(p, dict):
+            raise ValueError("bad pending")
+        call = str(p.get("call", "")).strip().upper()
+        at = p.get("at")
+        if not call or len(call) > 12 or not all(ch.isalnum() or ch in "/-" for ch in call):
+            raise ValueError("bad call")
+        if not isinstance(at, (int, float)) or isinstance(at, bool) or not 0 < at < 1e14:
+            raise ValueError("bad at")
+        return {"call": call, "at": int(at)}
+
+    def set_pending(self, p) -> dict | None:
+        """Keep (or, with None, forget) the waiting registration; ValueError when malformed."""
+        f = self.dir / "pending.json"
+        if p is None:
+            self.pending = None
+            f.unlink(missing_ok=True)
+            return None
+        self.pending = self._clean_pending(p)
+        f.write_text(json.dumps(self.pending) + "\n", encoding="utf-8")
+        os.chmod(f, 0o640)
+        log.info("registration for %s waiting for approval", self.pending["call"])
+        return self.pending
 
     def sign(self, msg: bytes) -> bytes:
         if not self.key:
@@ -90,6 +127,8 @@ class Ident:
             f = self.dir / "token.txt"
             f.write_text(token + "\n", encoding="utf-8")
             os.chmod(f, 0o640)
+            if self.pending:
+                self.set_pending(None)    # approved and collected: nothing is waiting any more
         log.info("registration token for %s, %d feature(s), until %s", payload.get("sub"), len(payload.get("feat") or []),
                  payload.get("exp"))
         return payload
@@ -120,7 +159,7 @@ async def http(ident: Ident, method: str, path: str, headers: dict, reader, writ
         status, out = "404 Not Found", {"error": "no identity"}
     elif status.startswith("200"):
         if path == "/api/ident" and method == "GET":
-            out = {"pub": ident.pub, "kind": "bridge", "token": ident.token}
+            out = {"pub": ident.pub, "kind": "bridge", "token": ident.token, "pending": ident.pending}
         elif path == "/api/ident/sign" and method == "POST":
             msg = kelly_ent.unb64u(req.get("msg", ""))
             try:
@@ -134,6 +173,14 @@ async def http(ident: Ident, method: str, path: str, headers: dict, reader, writ
                 status, out = "400 Bad Request", {"error": str(e)}
         elif path == "/api/ident/token" and method == "DELETE":
             ident.clear_token()
+            out = {"ok": True}
+        elif path == "/api/ident/pending" and method == "POST":
+            try:
+                out = {"ok": True, "pending": ident.set_pending(req)}
+            except (ValueError, OSError) as e:
+                status, out = "400 Bad Request", {"error": str(e)}
+        elif path == "/api/ident/pending" and method == "DELETE":
+            ident.set_pending(None)
             out = {"ok": True}
         else:
             status, out = "404 Not Found", {"error": "no such endpoint"}

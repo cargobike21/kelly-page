@@ -19,7 +19,7 @@
   const KIND = { FILE: 1, LIST: 2, REQUEST: 3 };
   const OPS = ['', 'list', 'get', 'wx', 'wxsub', 'radar', 'cam', 'web', 'wxobs', 'aprsnear', 'meshnear', 'meshboard', 'meshsub', 'bbs', 'rtty',
     'share', 'upd', 'updseg', 'calls', 'directory', 'aliases', 'tracks', 'insights', 'heard', 'calllist', 'grid', 'dams', 'fires', 'spacewx', 'tle',
-    'igwl', 'igwlput', 'igpos', 'hdir', 'hdirput', 'igcm', 'igcmput', 'auth'];
+    'igwl', 'igwlput', 'igpos', 'hdir', 'hdirput', 'igcm', 'igcmput', 'auth', 'awards', 'gp'];
   const MODELS = ['TM9100', 'TP9100', 'TM9400', 'TP9400', 'TP9900'];
   const enc = new TextEncoder(), dec = new TextDecoder();
   const canZip = typeof CompressionStream === 'function' && typeof DecompressionStream === 'function';

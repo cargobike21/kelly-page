@@ -36,8 +36,8 @@ eq('unknown subtype reason', badSub.err, 'unknown subtype');
 ok('unknown subtype explained', badSub.fields.some(x => x.key === 'rest' && /service/.test(x.explain)));
 
 // ---- TNC2 preview = the spec line
-eq('example 1 TNC2', P.tnc2(M.decode(EX1), 'VK4XXX-10').line, 'VK4ABC>APZKPG,qAO,VK4XXX-10:!2728.08S/15301.41E>Mobile');
-eq('example 2 TNC2', P.tnc2(M.decode(EX2), 'VK4XXX-10').line, 'VK4ABC-9>APZKPG,qAO,VK4XXX-10:!2728.08S/15301.41E>090/032/A=000148');
+eq('example 1 TNC2', P.tnc2(M.decode(EX1), 'VK4XXX-10').line, 'VK4ABC>APKPGI,qAO,VK4XXX-10:!2728.08S/15301.41E>Mobile');
+eq('example 2 TNC2', P.tnc2(M.decode(EX2), 'VK4XXX-10').line, 'VK4ABC-9>APKPGI,qAO,VK4XXX-10:!2728.08S/15301.41E>090/032/A=000148');
 
 // ---- sprites (16 x 6 grid, code - 0x21)
 eq('car /> sprite', P.sprite('/>'), { sheet: 0, col: 13, row: 1, overlay: null, ocol: null, orow: null });
@@ -82,7 +82,7 @@ eq('heading north from two points', T2.station('VK4ZB-7').heading, 0);
 const rec = T.packets()[0];
 T.gate({ t: 'offer', hex: rec.hex, at: rec.at, verdict: 'queued', line: 'x' });
 eq('queued', rec.gate.st, 'queued');
-T.gate({ t: 'sent', hex: rec.hex, at: rec.at, dry: true, packet: 'VK4ZB-7>APZKPG,qAO,VK4XXX-10:!...' });
+T.gate({ t: 'sent', hex: rec.hex, at: rec.at, dry: true, packet: 'VK4ZB-7>APKPGI,qAO,VK4XXX-10:!...' });
 eq('dry run', rec.gate.st, 'dry');
 eq('station dry count', T.station('VK4ZB-7').dry, 1);
 ok('unknown hex matches nothing', T.gate({ t: 'sent', hex: 'ABCD', at: rec.at }) === null);
@@ -119,7 +119,7 @@ const HST = M.unhex('50 0A 30 B1 29 F6 53 5D 8E 02 F9 52 3D 2F 62 01 03 2C 01 35
   eq('history entry 1 age', d.fields.find(x => x.key === 'age0').value, '300 s ago');
   const t = P.tnc2(d.f, 'VK4XXX-10', 1793269800000);
   eq('history tnc2: one line per entry', t.line.split('\n').length, 3);
-  ok('history tnc2: timestamped', t.line.startsWith('VK4ABC-12>APZKPG,qAO,VK4XXX-10:/291025z'), t.line);
+  ok('history tnc2: timestamped', t.line.startsWith('VK4ABC-12>APKPGI,qAO,VK4XXX-10:/102500h'), t.line);
   const T4 = P.Tracker(), T0 = 1793269800000;
   const live = M.encode({ version: 1, g: 0, gating: 0, retry: 0, subtype: 0, seq: 47, src: 'VK4ABC-12', key: '02F9523D', lat: -2565000, lon: 7140000, sym: '/b', amb: 0, msg: 0, comment: '' });
   T4.frame({ blob: live, at: T0 - 10000 });

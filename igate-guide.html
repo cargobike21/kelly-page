@@ -50,6 +50,17 @@
     <li><strong>Polite.</strong> A tracker is gated at most once every 5 seconds. The same position twice within 30 seconds is dropped. A global limit (one line per second, burst 10) guards against runaway bugs and abuse, and each Kelly waits a random few seconds so several iGates hearing one advert don't all send at once. Kelly only asks a node for its position or telemetry when your node has a direct route to it, never by flooding the mesh.</li>
   </ul>
 
+  <h2 id="identifier">Kelly Page identifier and APRS-IS behaviour</h2>
+  <p>Kelly Page uses the allocated tocall <code>APKPGI</code> for the APRS packets it creates. Its station callsign remains yours, for example <code>VK4XXX-10</code>. The software version belongs in the APRS-IS login, not in the tocall.</p>
+  <p>Kelly creates APRS packets from MeshCore adverts and MeshPRS frames. It does not accept arbitrary AX.25/APRS packets for forwarding. Its position sampling, privacy rules and MeshPRS replay checks apply to that translation; they must not be copied into a raw APRS receive iGate, which must preserve the original payload bytes and leave duplicate filtering to APRS-IS.</p>
+  <ul>
+    <li>One APRS-IS connection per bridge. The manual APRS beacon reuses the active iGate connection under the same callsign; another callsign is refused while the iGate is on.</li>
+    <li>Packets received from APRS-IS are never retransmitted to the radio by this iGate. Translated packets use <code>qAO</code>; Kelly's own Internet beacons use <code>TCPIP*</code>.</li>
+    <li>Positions and telemetry are discarded when their Internet send fails. Held live fixes are cleared on disconnect, and observations from before a new connection are rejected. The local received-packet log is for viewing and export, not later replay to APRS-IS.</li>
+    <li>The bridge uses DNS hostnames again on each reconnect, alternates servers after a failed initial connection, and requires a verified login before sending.</li>
+  </ul>
+  <p>These rules follow the <a href="https://github.com/hessu/aprsc/blob/main/doc/IGATE-HINTS.md">aprsc notes for iGate developers</a> and the <a href="https://aprs-is.net/IGateDetails.aspx">APRS-IS iGate details</a>. Run only one iGate instance for a station; separate computers cannot coordinate ownership through this bridge.</p>
+
   <h2 id="setup">Set up an iGate</h2>
   <ol>
     <li>Start the Kelly bridge on a PC or Pi with internet. That's the iGate's way to APRS-IS.</li>

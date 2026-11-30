@@ -51,7 +51,7 @@ function rig(opts = {}) {
   check('sim: Bravo\'s Position frame, byte for byte the Python sim\'s', x2.data && M.hex(x2.data) === M.hex(want), x2.data && M.hex(x2.data));
   const key = M.hex(SIM.keyOf('VK4ZB Bravo Heltec'));
   let line = null; try { line = M.check(x2.data, { igate: 'VK4XXX-10', bindings: [{ call: 'VK4ZB', key }] }); } catch (e) { line = e.reason; }
-  check('sim: and it gates as VK4ZB-7', line === 'VK4ZB-7>APZKPG,qAO,VK4XXX-10:!2737.65S/15245.86E[Kelly sim tracker', line);
+  check('sim: and it gates as VK4ZB-7', line === 'VK4ZB-7>APKPGI,qAO,VK4XXX-10:!2737.65S/15245.86E[Kelly sim tracker', line);
 
   await s.sendChannelData(3, M.DATA_TYPE, want);
   const sd = sim.state().sentData;

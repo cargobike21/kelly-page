@@ -19,7 +19,7 @@ import hashlib
 import re
 import time
 
-TOCALL = "APZKPG"
+TOCALL = "APKPGI"
 DATA_TYPE = 0xFF4D                      # GRP_DATA data type (development value, decision 0012)
 CHANNEL = "#meshprs"
 ALPHA = " ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-/."
@@ -383,6 +383,21 @@ def _ddhhmm(sec):
     return f"{t.tm_mday:02d}{t.tm_hour:02d}{t.tm_min:02d}z"
 
 
+def hhmmss(sec):
+    """The APRS HMS timestamp HHMMSSh (UTC) of unix second sec: a position's own second, so fixes inside one minute
+    keep their order (spec §5.8, decision 0035)."""
+    t = time.gmtime(sec)
+    return f"{t.tm_hour:02d}{t.tm_min:02d}{t.tm_sec:02d}h"
+
+
+def stamped(info, sec):
+    """A live position's info field ('!' / '=' + position...) as the same position timestamped HHMMSSh of sec ('/' / '@')
+    -- a live fix a gateway held back to send in time order (spec §5.8). Anything else is returned unchanged."""
+    if info[:1] in ("!", "="):
+        return ("/" if info[0] == "!" else "@") + hhmmss(sec) + info[1:]
+    return info
+
+
 def _hops(cfg):
     """The hop count of the copy this gateway received (decision 0031), or None when it isn't known."""
     h = cfg.get("hops")
@@ -442,12 +457,12 @@ def hist_entry_problem(e):
 
 def hist_entries(f, cfg):
     """[(entry, info or None, drop reason or None)] in frame order (oldest first). Each entry is a timestamped position:
-    '/' (or '@' with MSG) + DDHHMMz of (receive time - age), truncated to the minute, + position + /A= (spec §5.8)."""
+    '/' (or '@' with MSG) + HHMMSSh of (receive time - age), + position + /A= (spec §5.8)."""
     rx = cfg["rxAt"] // 1000
     out = []
     for e in f["entries"]:
         why = hist_entry_problem(e)
-        info = None if why else (("@" if f["msg"] else "/") + _ddhhmm(rx - e["age"])
+        info = None if why else (("@" if f["msg"] else "/") + hhmmss(rx - e["age"])
                                  + _latlon(e["lat"], e["lon"], f["sym"], f["amb"]) + _pos_ext(e))
         out.append((e, info, why))
     return out

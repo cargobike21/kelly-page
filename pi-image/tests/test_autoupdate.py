@@ -165,8 +165,9 @@ class UpdaterTests(unittest.TestCase):
         self.assertEqual(e.calls, [])
 
     def test_downgrade_refused(self):
+        # an older channel version is never installed, but a Pi that is ahead is not a failure
         e = Env(self, manifest(version="0.4.39"))
-        self.assertEqual(e.run(), kpau.EREFUSED)
+        self.assertEqual(e.run(), kpau.OK)
         self.assertEqual(e.calls, [])
 
     def test_wrong_channel_refused(self):

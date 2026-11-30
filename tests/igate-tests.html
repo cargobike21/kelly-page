@@ -44,7 +44,7 @@
     check(`callsign at the start of ${JSON.stringify(name)} -> ${want}`, got === want, got);
   }
   for (const [src, name, want] of V.ham_node) check(`ham node ${src} named ${JSON.stringify(name)} -> ${want}`, I.hamNode(src, name) === want);
-  check('tocall is APZKPG', I.TOCALL === 'APZKPG');
+  check('tocall is APKPGI', I.TOCALL === 'APKPGI');
   check('aprs.fi link', I.aprsFiUrl('VK4XXX-9') === 'https://aprs.fi/#!call=a%2FVK4XXX-9', I.aprsFiUrl('VK4XXX-9'));
   check('distance Ipswich-Brisbane ~ 30 km', Math.abs(I.distanceM({ lat: -27.6249, lon: 152.7671 }, { lat: -27.4698, lon: 153.0251 }) - 30500) < 3000,
     I.distanceM({ lat: -27.6249, lon: 152.7671 }, { lat: -27.4698, lon: 153.0251 }));
@@ -85,7 +85,7 @@
   check('gate: nothing due before the random delay', g.due().length === 0);
   t += 4000; let d = g.due();
   check('gate: due after the delay (rand 0.5 x 8 s)', d.length === 1 && d[0].key === KA && d[0].entry.c === 'VK4XXX', d);
-  g.sent(d[0], 'VK4XXX-9', 'VK4XXX-9>APZKPG,qAO,VK4XXX-10:!...');
+  g.sent(d[0], 'VK4XXX-9', 'VK4XXX-9>APKPGI,qAO,VK4XXX-10:!...');
   t += 5000;
   check('gate: same station + position within 30 s -> duplicate', off({ ts: 101 }).reason === 'duplicate');
   t += 30000;

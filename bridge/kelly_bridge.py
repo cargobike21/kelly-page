@@ -67,6 +67,7 @@ import kelly_state  # noqa: E402  (/api/kelly-state: awards shared between a mem
 import kelly_igate  # noqa: E402  (/api/igate: the APRS iGate's APRS-IS connection)
 import kelly_ent  # noqa: E402  (entitlements: the twin of js/entitlements.js)
 import kelly_ident  # noqa: E402  (/api/ident: this bridge's device key + registration token)
+import kelly_apx  # noqa: E402  (opt-in experimental APX USB data; separate from Tait CCDI)
 
 # What a refused member feature does (the twin of js/entitlements.js REFUSAL; scripts/export_kelly_public.py sets "message"):
 # "silent" drops it with a debug line, "message" also tells the page. Defence in depth only -- the page already gates these,
@@ -176,6 +177,8 @@ class Hub:
 
     def __init__(self, args):
         self.args = args
+        self.apx = kelly_apx.from_args(args)
+        self.apx.permitted = self.apx_transmit_allowed
         self.kstate = kelly_state.KellyState(getattr(args, "kelly_state", "") or None)   # /api/kelly-state
         self.igate = kelly_igate.Igate(verbose=getattr(args, "verbose", False))      # /api/igate (off until the page configures it)
         self.ident = kelly_ident.Ident(getattr(args, "ident_dir", "") or None)       # /api/ident (device key, registration)
@@ -199,6 +202,9 @@ class Hub:
                 self.keeper_store = self.store_file.read_bytes()
             except OSError:
                 pass
+
+    def apx_transmit_allowed(self) -> bool:
+        return not expired() and kelly_ent.check("p25.gateway", "/api/apx")
 
     def save_store(self, force: bool = False) -> None:
         if not self.store_file or not self.keeper_store or not force and time.time() - self.store_saved < 300:
@@ -1848,6 +1854,10 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, hub
     headers = {k.strip().lower(): v.strip() for k, v in (l.split(":", 1) for l in lines[1:] if ":" in l)}
     url = urlparse(target)
 
+    if url.path.startswith("/api/apx/"):
+        await kelly_apx.http(reader, writer, hub, method, url, headers)
+        return
+
     # ---- Kelly Share station store (js/share.js): files fetched or queued for the night, shared by every Kelly on this
     # bridge -- the Pi's keeper takes the radio overnight with its own browser storage, so what it fetches at 2 am lands
     # here for the PC's Kelly in the morning, and what the PC queues to send is here for the keeper to answer the pulls.
@@ -2301,7 +2311,7 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, hub
             try:
                 n = int(headers.get("content-length", "0"))
                 req = json.loads((await reader.readexactly(n)).decode("utf-8")) if 0 < n < 4096 else {}
-                result = await aprs_beacon(req)
+                result = await aprs_beacon(req, hub.igate)
             except (ValueError, KeyError, asyncio.IncompleteReadError) as e:
                 result = {"ok": False, "error": str(e)}
             body = json.dumps(result).encode()
@@ -2358,7 +2368,7 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, hub
 
 
 APRS_IS = ("rotate.aprs2.net", 14580)
-APRS_TOCALL = kelly_igate.TOCALL  # APZKPG: APZ = experimental software prefix (no registered tocall yet)
+APRS_TOCALL = kelly_igate.TOCALL  # Registered Kelly Page iGate identifier; no version suffix
 CALL_RE = re.compile(r"^[A-Z0-9]{3,7}(-([0-9]|1[0-5]))?$")
 SYMBOLS = {"/-", "/>", "/[", "/r", "/y", "/k", "/u", "/j", "/v", "/<", "/s", "/'", "/#", "\\r"}
 
@@ -2392,7 +2402,7 @@ def aprs_position(lat: float, lon: float, sym: str, ambiguity: int) -> str:
     return fmt(lat, 2, "NS") + sym[0] + fmt(lon, 3, "EW") + sym[1]
 
 
-async def aprs_beacon(req: dict) -> dict:
+async def aprs_beacon(req: dict, igate: kelly_igate.Igate) -> dict:
     call = str(req.get("call", "")).strip().upper()
     if not CALL_RE.match(call):
         return {"ok": False, "error": "callsign must look like VK4XXX or VK4XXX-15"}
@@ -2406,6 +2416,25 @@ async def aprs_beacon(req: dict) -> dict:
     comment = "".join(c for c in str(req.get("comment", "")) if 32 <= ord(c) < 127)[:43]
     passcode = str(req.get("passcode", "")).strip() or str(aprs_passcode(call))
     packet = f"{call}>{APRS_TOCALL},TCPIP*:!{aprs_position(lat, lon, sym, min(max(amb, 0), 3))}{comment}"
+    if req.get('dry'):
+        return {'ok': True, 'sent': False, 'dry': True, 'packet': packet}
+    if igate.cfg.get('on'):
+        if call != igate.cfg.get('call'):
+            return {'ok': False, 'sent': False, 'packet': packet,
+                    'error': 'The iGate already owns the APRS-IS connection under another callsign; use its callsign or turn it off first'}
+        result = igate._out(packet)
+        if result.get('ok') and igate.writer:
+            try:
+                await igate.writer.drain()
+            except OSError:
+                igate._close()
+                return {'ok': False, 'sent': False, 'packet': packet, 'error': 'APRS-IS disconnected while sending'}
+        return {'ok': result.get('ok', False), 'sent': bool(result.get('ok') and not result.get('dry')),
+                'packet': packet, 'error': result.get('reason'), 'dry': bool(result.get('dry'))}
+    if igate.beacon_active:
+        return {'ok': False, 'sent': False, 'error': 'An APRS beacon is already connecting; wait for it to finish'}
+    igate.beacon_active = True
+    w = None
     try:
         r, w = await asyncio.wait_for(asyncio.open_connection(*APRS_IS), 10)
         banner = (await asyncio.wait_for(r.readline(), 10)).decode("latin-1").strip()
@@ -2423,6 +2452,10 @@ async def aprs_beacon(req: dict) -> dict:
         w.close()
     except (OSError, asyncio.TimeoutError) as e:
         return {"ok": False, "error": f"APRS-IS unreachable: {e}", "packet": packet}
+    finally:
+        if w:
+            w.close()
+        igate.beacon_active = False
     print(f"[aprs] {logresp} -> {'sent ' + packet if sent else 'not sent'}", flush=True)
     return {"ok": verified, "sent": sent, "packet": packet, "server": banner, "logresp": logresp,
             "error": None if verified else "APRS-IS did not verify the passcode for this callsign"}
@@ -2459,6 +2492,7 @@ async def main():
     src = ap.add_mutually_exclusive_group()
     src.add_argument("--serial", help="serial port, e.g. COM5 or /dev/ttyUSB0")
     src.add_argument("--tcp", help="host:port of a TCP endpoint speaking CCDI")
+    kelly_apx.add_args(ap)
     ap.add_argument("--baud", type=int, default=19200)
     ap.add_argument("--rtscts", action="store_true", help="hardware flow control")
     ap.add_argument("--bind", default="127.0.0.1")
@@ -2523,6 +2557,10 @@ async def main():
                     help="print the address to open Kelly at from a phone, as a QR code, and exit (settings not given here come "
                          "from the installed kelly-bridge service; sudo to read its token)")
     args = ap.parse_args()
+    try:
+        kelly_apx.from_args(args)  # Validate explicit APX configuration before opening services.
+    except ValueError as error:
+        ap.error(str(error))
     if args.debug:
         import logging
         logging.basicConfig(level=logging.DEBUG, format="[%(name)s] %(message)s")

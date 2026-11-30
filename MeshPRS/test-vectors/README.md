@@ -1,5 +1,7 @@
 # Test vectors
 
+As of 2026-11-30, `gateway.json` uses `APKPGI`, the registered tocall of the Kelly Page reference iGate, in expected APRS output. This is a Kelly Page software allocation, not a MeshPRS-wide prefix allocation. Binary MeshPRS frame vectors are unchanged.
+
 One JSON file per area, as named in spec §15.1: `frames.json` (encode/decode), `gateway.json` (frame → APRS-IS line or drop), `inject.json` (APRS-IS → mesh), `text.json` (compact text profile). Profile 0 (advert) vectors stay in `kelly-page/bridge/igate_vectors.json`. Every implementation runs the same files. The model is `kelly-page/bridge/igate_vectors.json`, which `js/igate.js` and `bridge/kelly_igate.py` both pass.
 
 Each vector:

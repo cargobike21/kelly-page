@@ -67,7 +67,7 @@ async function page(hash, fn, shot) {
       const box = document.getElementById('mp-pdetail'); return { layers: box.querySelectorAll('.mprs-layer').length, tnc2: (box.querySelector('.mprs-tnc2') || {}).textContent || '',
         bytes: box.querySelectorAll('.mprs-hex i').length, fields: [...box.querySelectorAll('.mprs-ft tr')].map(t => t.dataset.f) }; })()`);
     ok(d && d.layers === 3, 'three layers: MeshCore, MeshPRS, APRS', JSON.stringify(d));
-    ok(d && /^VK4ZB-7>APZKPG,qAO,VK4XXX-10:!27\d\d\.\d\dS\/152\d\d\.\d\dE>\d{3}\/\d{3}\/A=\d{6}MeshPRS demo drive$/.test(d.tnc2), 'TNC2 line as the spec renders it', d && d.tnc2);
+    ok(d && /^VK4ZB-7>APKPGI,qAO,VK4XXX-10:!27\d\d\.\d\dS\/152\d\d\.\d\dE>\d{3}\/\d{3}\/A=\d{6}MeshPRS demo drive$/.test(d.tnc2), 'TNC2 line as the spec renders it', d && d.tnc2);
     ok(d && d.fields.join(',') === 'hdr,sub,seq,src,key,lat,lon,sym,pf,alt,crs,spd,text', 'every field of a full position frame', d && d.fields.join(','));
     // iGate panel + drop table
     const ig = await ev(`(async () => { document.querySelector('[data-tabs="mprs"] [data-tab="ig"]').click(); await new Promise(r => setTimeout(r, 300));

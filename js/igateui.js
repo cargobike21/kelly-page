@@ -100,6 +100,13 @@
       if (!r.ok) throw new Error(`bridge HTTP ${r.status}`);
       return r.json();
     }
+    // GET /api/igate/rx: the received-packet log (exact positions -- the owner's own screen and files only)
+    async function rxFetch(hours, fmt) {
+      const b = bridge(), r = await fetch(`${b.base}/api/igate/rx?hours=${hours}${fmt === 'kml' ? '&format=kml' : ''}`, { headers: b.headers, cache: 'no-store' });
+      if (r.status === 404) throw new Error('this bridge is older -- update Kelly on it first');
+      if (!r.ok) throw new Error(r.status === 403 ? 'the bridge wants its token' : `bridge HTTP ${r.status}`);
+      return r;
+    }
     const bridgeUp = () => !!S.bridge && Date.now() - S.bridgeAt < 2 * BRIDGE_POLL_MS + 5000;
     // privacy zone: home = Kelly's own position (GPS > Fixed position, or its fix); only the bridge sees it, on the LAN
     function homePos() {
@@ -257,7 +264,7 @@
         statsDirty = true;
       }
       const now = Date.now();
-      while (S.tq.length && now - S.tq[0].at > TLM_HOLD_MS) { const q = S.tq.shift(); log('drop', `telemetry for ${q.src} not sent: no Kelly bridge for 10 min`); if (q.def) delete list.tlm[q.key]; }
+      while (S.tq.length && (!S.path || now - S.tq[0].at > TLM_HOLD_MS)) { const q = S.tq.shift(); log('drop', `telemetry for ${q.src} discarded: bridge unavailable or reading expired`); if (q.def) delete list.tlm[q.key]; }
       if (S.tq.length && S.path && now - S.tqAt >= TLM_GAP_MS) await sendTlm();
       if (mgate) {
         const d = mgate.due(now);
@@ -287,7 +294,7 @@
     }
     async function sendBridge(items) {
       let res;
-      try { res = (await bridgeCall('/api/igate/send', { lines: items.map(it => ({ src: srcOf(it.entry), name: nodeName(it.entry.k) || '', lat: it.p.lat, lon: it.p.lon, sym: symFor(it.entry), comment: it.entry.m, amb: 0 })) })).results; }
+      try { res = (await bridgeCall('/api/igate/send', { lines: items.map(it => ({ src: srcOf(it.entry), name: nodeName(it.entry.k) || '', lat: it.p.lat, lon: it.p.lon, sym: symFor(it.entry), comment: it.entry.m, amb: 0, rxAt: it.p.at })) })).results; }
       catch (e) { for (const it of items) gate.unsent(it, e.message); log('drop', `bridge: ${e.message}`); return; }
       items.forEach((it, i) => {
         const r = res[i] || {};
@@ -296,12 +303,10 @@
       });
     }
     async function sendTlm() {
-      const q = S.tq[0]; S.tqAt = Date.now();
+      const q = S.tq.shift(); S.tqAt = Date.now();
       let r;
-      try { r = ((await bridgeCall('/api/igate/send', { lines: [{ src: q.src, name: nodeName(q.key) || '', body: q.body }] })).results || [])[0] || {}; }
-      catch (e) { log('drop', `telemetry: bridge ${e.message}`); return; }   // stays queued; tried again later
-      if (r.reason === 'rate') return;                                         // the bridge's bucket: try again shortly
-      S.tq.shift();
+      try { r = ((await bridgeCall('/api/igate/send', { lines: [{ src: q.src, name: nodeName(q.key) || '', body: q.body, rxAt: q.at }] })).results || [])[0] || {}; }
+      catch (e) { if (q.def) delete list.tlm[q.key]; log('drop', `telemetry discarded: bridge ${e.message}`); return; }
       if (r.ok) { gate.stats.tlm(q.key, q.src, (r.dry ? '(dry run) ' : '') + r.packet); log('out', `${r.dry ? '(dry run) ' : ''}${r.packet}`); }
       else { log('drop', `bridge refused telemetry for ${q.src}: ${r.reason}`); if (q.def) delete list.tlm[q.key]; }
       statsDirty = true; saveList();
@@ -1056,16 +1061,15 @@
         dirty('igate');
       };
       // the bridge's received-packet log (GET /api/igate/rx): exact positions, so a file for the owner only, never shared
-      const rxSave = async fmt => {
+      const rxSave = async (fmt, hours = 24) => {
         try {
-          const b = bridge(), r = await fetch(`${b.base}/api/igate/rx?hours=24${fmt === 'kml' ? '&format=kml' : ''}`, { headers: b.headers, cache: 'no-store' });
-          if (r.status === 404) throw new Error('this bridge is older -- update Kelly on it first');
-          if (!r.ok) throw new Error(r.status === 403 ? 'the bridge wants its token' : `bridge HTTP ${r.status}`);
+          const r = await rxFetch(hours, fmt);
           const a = document.createElement('a'), stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
           a.href = URL.createObjectURL(await r.blob()); a.download = `igate-rx-${stamp}.${fmt}`; a.click();
           setTimeout(() => URL.revokeObjectURL(a.href), 10000);
         } catch (e) { toast('📒', 'Could not get the packet log', e.message, 'bad'); }
       };
+      S.rxSave = rxSave;
       $('#ig-rx-kml').onclick = () => rxSave('kml');
       $('#ig-rx-json').onclick = () => rxSave('json');
       bind('#ig-own-on', 'on', x => x, s.own); bind('#ig-own-src', 'src', x => x, s.own); bind('#ig-own-every', 'everyMin', Number, s.own);
@@ -1213,7 +1217,7 @@
       m[0][m[1]] = !!v; const el = $(m[2]); if (el) el.checked = !!v;
       saveSoon('settings'); pushConfig(); dirty('igate');
     }
-    return { init, render, feed, gatewayReply, ownsXid, kfEvent, list: () => list,
+    return { init, render, feed, gatewayReply, ownsXid, kfEvent, list: () => list, rxLog: async hours => (await rxFetch(hours, 'json')).json(), rxSave: (fmt, hours) => S.rxSave && S.rxSave(fmt, hours),
       onMprs: fn => { mprsFns.add(fn); return () => mprsFns.delete(fn); }, mprsStatus, mprsSet, addMprsChannel: () => addMprsChannel(), findDevice,
       entryFor: key => byKey(String(key || '').toLowerCase()) || null, queueTlm: (key, rs) => { const x = byKey(key); if (x) queueTlm(x, rs); }, tq: () => S.tq };
   };

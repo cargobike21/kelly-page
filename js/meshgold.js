@@ -63,6 +63,11 @@
       const all = store.get(STORE, {}) || {}; all[me] = d; store.set(STORE, all);
     }
     const redraw = () => { ui.sig = ''; k.dirty('mesh'); };
+    // the Golden Call (js/meshgoldcall.js): the two-way proof with no contact swap, checked by the gateway
+    const gcall = window.KellyGoldenCall ? window.KellyGoldenCall({ esc, toast, myPos: () => k.myPos(), myCall: () => k.myCall(), myNum: () => k.myNum(), online: () => k.online(),
+      isDemo: () => isDemo(), driver: () => !!(k.caps && k.caps().contacts), chanIndex: n => (k.chanIndex ? k.chanIndex(n) : -1), sendChannel: (i, t) => k.sendChannel(i, t),
+      kfRequest: k.kfRequest, redraw, addEvent: k.addEvent, F: k.F }) : null;
+    const GC_CH = '#p25x-gold';
     const nodeByPrefix = p => p ? [...k.nodes()].find(n => n.key && n.key.slice(0, 12) === p) || null : null;
     // a key from the P25X ham directory (signed entries) when the node has no contact for it
     function dirNode(p) {
@@ -71,6 +76,19 @@
         return e ? { num: null, key: String(e.key).toLowerCase(), longName: e.name || e.call, call: e.call, type: 0, fromDir: true } : null;
       } catch { return null; }
     }
+    // a ham from the P25X directory (signed entries) with a full key: a token can be handed to them over #p25x-gold without a contact swap
+    function dirHam(key12) {
+      try {
+        const H = window.KellyHamCalls, e = H && H.all ? H.all().find(x => x.src === 'dir' && x.key && String(x.key).toLowerCase().slice(0, 12) === String(key12).toLowerCase().slice(0, 12)) : null;
+        return e && /^[0-9a-f]{64}$/i.test(e.key) ? { num: null, key: String(e.key).toLowerCase(), longName: e.name || e.call, call: e.call, type: 1, fromDir: true } : null;
+      } catch { return null; }
+    }
+    const dirHams = () => {
+      try {
+        const H = window.KellyHamCalls, have = new Set([...k.nodes()].map(n => String(n.key || '').slice(0, 12)));
+        return (H && H.all ? H.all() : []).filter(x => x.src === 'dir' && /^[0-9a-f]{64}$/i.test(x.key || '') && !have.has(String(x.key).slice(0, 12).toLowerCase())).map(x => dirHam(String(x.key).slice(0, 12))).filter(n => n && hamOf(n).ham && !hamOf(n).self && !selfKey(n.key) && n.key.slice(0, 12) !== myPre()).slice(0, 60);
+      } catch { return []; }
+    };
     const nameOf = p => { const n = nodeByPrefix(p) || dirNode(p); return n ? n.longName : p === myPre() ? (k.myCall() || 'you') : p; };
     // ---- who counts (js/award-engine.js; KellyAwards.NOT_HAM until mesh.js passes hamOf)
     const NOT_HAM = () => (window.KellyAwards && window.KellyAwards.NOT_HAM) || { ham: false, tier: 'none', call: null, owner: null, cls: 'unknown', self: false, src: null, why: 'Ham Contacts did not load, so nothing scores', demo: false };
@@ -98,6 +116,14 @@
       if (p.kind === 'mint') return accept(m.text, { via: k.nodeName(m.from) });
       const giver = k.node(m.from);
       return accept(m.text, { giver, snr: m.snr, hops: m.hops });
+    }
+    // a text on a hashtag channel (mesh.js receiveText): the Golden Call codes, or a token handed on over #p25x-gold
+    // (it names its recipient and is signed, so a channel is as safe as a DM -- anyone else just ignores it)
+    function channelText(m, chName) {
+      if (!m || String(chName || '').toLowerCase() !== GC_CH) return false;
+      if (gcall && gcall.channelText(m, chName)) return true;
+      if (ms.gold.on && G && /GOLD [A-Za-z0-9_-]{100,}/.test(m.text || '')) return text({ from: m.from, text: m.text, snr: m.snr, hops: m.hops });
+      return false;
     }
     // a token text, from a DM or pasted. o.giver: the node it came from (a DM). -> true if kept
     function accept(textIn, o = {}) {
@@ -180,8 +206,9 @@
       else if (tok.from === 'gateway' && !tok.credited) ask(id, 'mint');
       else if (!tok.credited) reportGot(tok);
     }
-    const ownsXid = xid => ui.asks.has(xid);
+    const ownsXid = xid => ui.asks.has(xid) || !!(gcall && gcall.ownsXid(xid));
     function kfEvent(e) {
+      if (gcall && e.t && gcall.ownsXid(e.t.xid)) { gcall.kfEvent(e); return; }
       const a = e.t && ui.asks.get(e.t.xid); if (!a) return;
       if (e.kind === 'tx-failed') { ui.asks.delete(e.t.xid); ui.status[a.id] = { err: `no answer from the P25X gateway${a.kind === 'report' || a.role ? ' -- the XP waits for the ledger' : ''}` }; if (!e.cancelled) toast('🪙', 'No answer from the P25X gateway', `Golden Packet #${a.id}`, 'bad'); }
       redraw();
@@ -189,6 +216,7 @@
     // {app: 'gold', ok, duplicate, pending, fork, error, token: summary, last?}. One request in the air per token is the
     // usual case, so the oldest outstanding ask for that token (or any) takes the answer.
     function gatewayReply(j) {
+      if (j.app === 'gp') { if (gcall) gcall.gatewayReply(j); return; }
       const id = j.token ? j.token.id : null;
       let hit = null;
       for (const [xid, a] of ui.asks) if (id == null || a.id === id) { hit = a; ui.asks.delete(xid); break; }
@@ -222,11 +250,12 @@
 
     // ---------------------------------------------------------------- pass it on
     async function give(id, num) {
-      const d = D(), tok = d.tokens[id], n = k.node(num), s = k.session();
+      const d = D(), tok = d.tokens[id], dirKey = typeof num === 'string' && num.startsWith('dir:') ? num.slice(4) : null, s = k.session();
+      const n = dirKey ? dirHam(dirKey) : k.node(num);
       if (!tok || tok.gave) return;
       if (!s || !s.sign || !myKey()) { toast('🪙', 'Connect your MeshCore node first', 'Your node signs the hand-off', 'bad'); return; }
-      if (!n || !/^[0-9a-f]{64}$/i.test(n.key || '')) { toast('🪙', 'Pick a contact your node has a key for', '', 'bad'); return; }
-      if (!hamCompanion(n)) { toast('🪙', `${n.longName || 'That node'} isn't a ham's companion`, hamOf(n).why || 'The token goes only to licensed hams\' own companion nodes -- not repeaters, rooms or your own nodes', 'bad'); return; }
+      if (!n || !/^[0-9a-f]{64}$/i.test(n.key || '')) { toast('🪙', 'Pick a ham your node (or the P25X directory) has a key for', '', 'bad'); return; }
+      if (dirKey ? !(hamOf(n).ham && !hamOf(n).self && !selfKey(n.key) && n.key.slice(0, 12) !== myPre()) : !hamCompanion(n)) { toast('🪙', `${n.longName || 'That node'} isn't a ham's companion`, hamOf(n).why || 'The token goes only to licensed hams\' own companion nodes -- not repeaters, rooms or your own nodes', 'bad'); return; }
       if (tok.seq >= 255) { toast('🪙', `Token #${id} has retired`, '255 hand-offs is its lot', 'warn'); return; }
       if (!confirm(`Pass Golden Packet #${id} to ${n.longName}?\n\nOnce your node signs it, the token is theirs -- the gateway won't take a second hand-off from you.`)) return;
       const body = G.handoffBody({ id: tok.id, seq: tok.seq + 1, from: myKey(), to: n.key, ts: Math.floor(Date.now() / 1000) });
@@ -237,7 +266,10 @@
       const t = G.toText(bytes), km = kmTo(n);
       tok.gave = { seq: tok.seq + 1, to: n.key.slice(0, 12), key: n.key.toLowerCase(), toName: n.longName, num: n.num, text: t, at: Date.now(), km, hops: n.hops ?? null, reported: null, credited: null };
       log(d, `token #${id} passed to ${n.longName}${km != null ? ` (${km} km)` : ''}`); put(d);
-      const msg = await k.sendDm(n.num, `${t}`);
+      // a contact gets it as a DM; a ham only in the P25X directory gets it on #p25x-gold (it names its recipient and is signed)
+      const ci = dirKey && k.chanIndex ? k.chanIndex(GC_CH) : -1;
+      if (dirKey && ci < 0) toast('🪙', `Add ${GC_CH} to your node to hand it on`, 'Channels card > type #p25x-gold > Add. The token is signed and kept; send it as text once the channel is there.', 'warn');
+      const msg = dirKey ? (ci >= 0 ? await k.sendChannel(ci, `${t}`) : null) : await k.sendDm(n.num, `${t}`);
       if (msg) ui.sending.set(Number(id), msg);
       // Pass It On XP waits for the ledger (gatewayReply -> credit)
       if (ms.gold.report) reportGave(tok);
@@ -250,17 +282,19 @@
       const on = !!(k.caps().contacts && G);
       box.hidden = !on; if (!on || k.currentPage() !== 'mesh') return;
       const d = D(), toks = Object.values(d.tokens).sort((a, b) => b.at - a.at), sending = [...ui.sending].map(([id, m]) => [id, m.state]);
-      const sig = JSON.stringify([ms.gold, toks.map(t => [t.id, t.seq, !!t.gave, t.reported && t.reported.at, t.credited, t.gave && t.gave.credited, t.gave && t.gave.reported && t.gave.reported.at]), sending, ui.status, ui.asks.size, d.log.length, k.online(), myPre(), isDemo(), contacts0(), Math.floor(Date.now() / 60000)]);
+      const sig = JSON.stringify([gcall ? gcall.sig() : 0, ms.gold, toks.map(t => [t.id, t.seq, !!t.gave, t.reported && t.reported.at, t.credited, t.gave && t.gave.credited, t.gave && t.gave.reported && t.gave.reported.at]), sending, ui.status, ui.asks.size, d.log.length, k.online(), myPre(), isDemo(), contacts0(), Math.floor(Date.now() / 60000)]);
       if (sig === ui.sig) return; ui.sig = sig;
       const held = toks.filter(t => !t.gave);
       $('#mg-tag').textContent = ms.gold.on ? `${held.length} held` : 'off';
       $('#mg-on').checked = !!ms.gold.on; $('#mg-rep').checked = !!ms.gold.report;
       const body = $('#mg-body');
-      if (!ms.gold.on) { body.innerHTML = '<p class="small dim">Off: a <code>GOLD ...</code> DM shows as an ordinary message.</p>'; return; }
+      const gch = gcall ? gcall.html() : '';
+      if (!ms.gold.on) { body.innerHTML = gch + '<p class="small dim">Token off: a <code>GOLD ...</code> DM shows as an ordinary message.</p>'; return; }
       // hams' own companions only (the token is a contact award: AWARDS_REVIEW.md section 5)
       const contacts = [...k.nodes()].filter(hamCompanion)
         .sort((a, b) => (a.hops ?? 99) - (b.hops ?? 99) || (a.longName || '').localeCompare(b.longName || ''));
-      const opts = contacts.map(n => { const c = hamOf(n).call; return `<option value="${n.num}">${esc(n.longName)}${c && !String(n.longName || '').toUpperCase().includes(c) ? ` (${esc(c)})` : ''}${n.hops != null ? ` · ${n.hops === 0 ? 'direct' : n.hops + ' hop' + (n.hops > 1 ? 's' : '')}` : ''}${kmTo(n) != null ? ` · ${kmTo(n)} km` : ''}</option>`; }).join('');
+      const dirs = dirHams(), dirOpts = dirs.map(n => `<option value="dir:${n.key.slice(0, 12)}">${esc(n.longName || n.call)} · P25X directory (over #p25x-gold)</option>`).join('');
+      const opts = contacts.map(n => { const c = hamOf(n).call; return `<option value="${n.num}">${esc(n.longName)}${c && !String(n.longName || '').toUpperCase().includes(c) ? ` (${esc(c)})` : ''}${n.hops != null ? ` · ${n.hops === 0 ? 'direct' : n.hops + ' hop' + (n.hops > 1 ? 's' : '')}` : ''}${kmTo(n) != null ? ` · ${kmTo(n)} km` : ''}</option>`; }).join('') + dirOpts;
       const xpState = x => x.credited === 'classic' ? 'classic (scored before)' : x.credited === 'none' ? 'no XP (see the log)' : x.credited ? '✓ XP' : isDemo() ? 'demo: no XP' : '⏳ XP when the ledger confirms';
       const repState = t => (!t.reported ? (ms.gold.report && !isDemo() && t.from !== 'gateway' && ui.asks.size ? 'reporting…' : '') : t.reported.ok ? '✓ on the ledger' : t.reported.pending ? '⏳ ledger waiting for an earlier hand-off' : `✗ ledger: ${esc(t.reported.error || 'refused')}`) + ` · ${xpState(t)}`;
       const again = (t, x) => !x.credited && !isDemo() && !(x.reported && !x.reported.ok && !x.reported.pending) ? ` <button class="btn ghost small" data-report="${t.id}">Report to the ledger</button>` : '';
@@ -268,7 +302,7 @@
         const x = s.token; if (!x) return `<small class="rp-err">${esc(s.error || '')}</small>`;
         return `<small>Ledger: ${x.holder === myPre() ? '<b>you</b>' : esc(x.holderName || nameOf(x.holder))} hold${x.holder === myPre() ? '' : 's'} it · hand-off ${x.seq} · ${x.km} km · ${x.holders} holders${x.forks ? ` · ⚠ ${x.forks} fork${x.forks > 1 ? 's' : ''}` : ''}</small>`
           + (s.last ? `<small class="dim">${s.last.map(([seq, nm, km]) => `${seq}: ${esc(nm)}${km != null ? ` ${km} km` : ''}`).join(' → ')}</small>` : ''); };
-      let h = held.length ? '' : '<p class="small dim">You hold no token. One arrives as a <code>GOLD ...</code> DM from the station passing it on -- or paste one below.</p>';
+      let h = gch + (held.length ? '' : '<p class="small dim">You hold no token. One arrives as a <code>GOLD ...</code> DM from the station passing it on -- or paste one below.</p>');
       for (const t of held) {
         h += `<div class="mg-tok" data-id="${t.id}"><div class="mg-head"><span class="mg-coin">🪙</span><b>Token #${t.id}</b><span class="dim small">hand-off ${t.seq} · from ${esc(t.fromName)}${t.km != null ? ` · ${t.km} km` : ''}${t.snr != null ? ` · SNR ${t.snr}` : ''} · ${k.fmtAgo(t.at)}</span></div>`
           + `<div class="small">${t.verified === 'node key' ? '✓ signed by the giver\'s node' : t.verified === 'directory key' ? '✓ signed by the giver\'s node (key from the P25X ham directory)' : esc(t.verified)} · ${repState(t)}${again(t, t)}</div>${st(t.id)}`
@@ -295,12 +329,13 @@
       $('#mg-on').onchange = e => { ms.gold.on = e.target.checked; k.save(); redraw(); };
       $('#mg-rep').onchange = e => { ms.gold.report = e.target.checked; k.save(); redraw(); };
       $('#mg-body').onclick = e => {
-        const g = e.target.closest('[data-give]'); if (g) { const sel = g.closest('.mg-tok').querySelector('.mg-to'); if (sel && sel.value) give(Number(g.dataset.give), Number(sel.value) >>> 0); return; }
+        const g = e.target.closest('[data-give]'); if (g) { const sel = g.closest('.mg-tok').querySelector('.mg-to'); if (sel && sel.value) give(Number(g.dataset.give), String(sel.value).startsWith('dir:') ? sel.value : Number(sel.value) >>> 0); return; }
+        const gc = e.target.closest('[data-gc]'); if (gc) { if (gcall) gcall.act(gc.dataset.gc, gc.dataset.n); return; }
         const a = e.target.closest('[data-ask]'); if (a) { ask(a.dataset.ask); return; }
         const r = e.target.closest('[data-report]'); if (r) { reportAgain(Number(r.dataset.report)); return; }
         if (e.target.id === 'mg-add') { const i = $('#mg-text'); if (i && accept(i.value.trim())) i.value = ''; }
       };
     }
-    return { text, accept, render, init, gatewayReply, kfEvent, ownsXid, give, reportAgain, data: D };
+    return { text, accept, render, init, gatewayReply, kfEvent, ownsXid, give, reportAgain, channelText, data: D };
   };
 })();

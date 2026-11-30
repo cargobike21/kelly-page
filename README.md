@@ -8,6 +8,21 @@ Chrome or Edge, with an optional Python bridge for IP and a Raspberry Pi install
 **Read `manual.html`** (open it in your browser) for set-up and everyday use. To run Kelly on a headless
 Raspberry Pi beside the radio, follow **`install-pi.html`**. Try it with no radio: open `index.html?demo`.
 
+## Motorola APX6000 USB data (experimental)
+
+Kelly 0.4.44 adds an opt-in APX6000 packet-data connection through a Linux Pi
+bridge. Open Kelly from that configured bridge, then choose **Admin > Connection
+> APX USB data > Connect**. Allow up to a minute for the first gateway reply.
+See **`bridge/APX-SETUP.md`** for USB identity, host-route, permissions and gateway
+requirements. The hosted web page alone cannot access the APX USB network link.
+
+Live bench tests completed a gateway connection, weather replies, small images
+and a small file transfer. Client-originated packed transfers are limited to
+4 KiB. Native handset TMS inbox access and a full Insights sync remain unverified.
+This connection provides packet data; Tait-specific radio controls stay unavailable.
+The release also uses the allocated APRS iGate tocall **APKPGI**, with reconnect
+and telemetry queue fixes that prevent stale observations being replayed.
+
 ## Network data services
 
 Some features use a P25 data gateway (weather, cameras, bulletins, packet mail, file transfer, updates over

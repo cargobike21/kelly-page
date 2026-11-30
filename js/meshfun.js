@@ -70,29 +70,15 @@
     ['first', '👋', 'First Contact', 'Receive your first mesh message', 10, p => [p.stats.rx, 1]],
     ['hello', '📡', 'Hello Mesh', 'Send your first message', 10, p => [p.stats.sent, 1]],
     ['cq', '📣', 'CQ CQ CQ', 'Call CQ on the mesh -- on a ham channel or zero-hop, please, not a #Public flood', 15, p => [p.stats.cq, 1]],
-    ['qso', '🗨️', 'Mesh QSO', 'A direct message both ways with a ham within 10 minutes', 30, p => [cnt(ever(p, 'qso')), 1]],
-    ['qso10', '🗣️', 'Rag Chewer', 'Mesh QSOs with 10 different hams', 80, p => [cnt(ever(p, 'qso')), 10]],
-    ['dx10', '🎯', '10 km Club', 'Hear a ham 10 km away, direct (no hops)', 30, p => [rec(p, 'dx'), 10]],
-    ['dx25', '🏹', '25 km Club', 'Hear a ham 25 km away, direct', 60, p => [rec(p, 'dx'), 25]],
-    ['dx50', '🏔️', '50 km Club', 'Hear a ham 50 km away, direct', 120, p => [rec(p, 'dx'), 50]],
-    ['dx100', '💯', 'Century', 'Hear a ham 100 km away, direct', 250, p => [rec(p, 'dx'), 100]],
-    ['dx200', '🚀', '200 km Club', 'Hear a ham 200 km away, direct -- legendary', 500, p => [rec(p, 'dx'), 200]],
     ['dxa50', '🛰️', 'Long Haul', 'Hear a ham 50 km away over the mesh (any hops)', 60, p => [rec(p, 'dxa'), 50]],
     ['hop3', '🔁', 'Hop Scotch', 'Hear a ham 3 hops away', 25, p => [rec(p, 'hops'), 3]],
     ['hop6', '🦘', 'Hop Legend', 'Hear a ham 6 hops away', 80, p => [rec(p, 'hops'), 6]],
     ['deep', '🌊', 'Out of the Noise', 'Decode a packet at -15 dB SNR or weaker', 60, p => [p.recs.deep && p.recs.deep.v <= -15 ? 1 : 0, 1]],
-    ['n10', '🕸️', 'Networker', 'Hear 10 different hams', 20, p => [hamCount(p), 10]],
-    ['n50', '🧭', 'Collector', 'Hear 50 different hams', 60, p => [hamCount(p), 50]],
-    ['n150', '🗺️', 'Cartographer', 'Hear 150 different hams', 150, p => [hamCount(p), 150]],
-    ['ham5', '📻', 'Ham Spotter', 'Hear 5 licensed hams on the mesh', 40, p => [hamCount(p), 5]],
     ['g5', '🔲', 'Grid Hunter', 'Hear hams in 5 grid squares', 40, p => [cnt(p.grids), 5]],
     ['g15', '🧩', 'Grid Master', 'Hear hams in 15 grid squares', 120, p => [cnt(p.grids), 15]],
     ['day20', '🐝', 'Busy Day', 'Hear 20 different hams in one day', 50, p => [rec(p, 'day'), 20]],
     ['trace', '🛰️', 'Pathfinder', 'Get a traceroute answer from another station', 20, p => [p.stats.traces, 1]],
     ['trace3', '🧗', 'Explorer', 'A traceroute through 3 or more hops', 50, p => [p.stats.trace3 || 0, 1]],
-    ['hunt', '🎯', 'CQ Hunter', 'Answer a ham calling CQ -- it counts once they make two-way contact with you within a day, or at once when the P25X gateway knows their call', 20, p => [cnt(ever(p, 'cq')), 1]],
-    ['hunt10', '🏹', 'Pile-up Buster', 'Answer 10 different hams calling CQ', 80, p => [cnt(ever(p, 'cq')), 10]],
-    ['bridge', '🌉', 'Bridge Builder', 'Bridge a message between the mesh and P25', 40, p => [p.stats.bridged, 1]],
     ['wx', '🌡️', 'Weather Watcher', 'Hear a node sending weather (temperature) data', 15, p => [p.stats.wx || 0, 1]],
     ['mobile', '🚗', 'Mobile Mesh', 'Hear a node on the move', 20, p => [p.stats.mobile || 0, 1]],
     ['night', '🦉', 'Night Owl', 'A mesh message between midnight and 4 am', 20, p => [p.stats.night || 0, 1]],
@@ -106,8 +92,6 @@
     ['cloud', '☁️', 'Cloud Peek', 'Ask the P25X gateway for the mesh near you, over P25', 15, p => [p.stats.gw || 0, 1]],
     ['total', '💾', 'Total Data', 'Send your scores to the club leaderboard over P25 packet data', 25, p => [p.stats.board || 0, 1]],
     // the Golden Packet TOKEN (js/meshgold.js): one signed packet the club passes station to station
-    ['holder', '🪙', 'Golden Packet Holder', 'Hold the club\'s Golden Packet token -- handed to you over the mesh, signed by the giver\'s node', 150, p => [p.stats.tokens || 0, 1]],
-    ['giver', '🤲', 'Pass It On', 'Hand a Golden Packet token on to another station', 75, p => [p.stats.tokGiven || 0, 1]],
     // your own repeaters (admin login) carrying the club's traffic: packets they've sent, added up across reboots
     ['radmin', '🔑', 'Repeater Admin', 'Log in to YOUR OWN MeshCore repeater over the air and read its status. It counts when the repeater is listed under your callsign in the P25X ham directory, or you have marked it as yours -- and not with the stock default password (change that first, so nobody else can take your repeater over)', 40, p => [p.stats.rptStatus || 0, 1], { inf: 1 }],
     ['rhero', '🗼', 'Repeater Hero', 'Your own repeater has carried 1,000 packets for the mesh (no default password)', 100, p => [rptSent(p), 1000], { inf: 1 }],
@@ -117,11 +101,6 @@
     ['wardriver', '🚗', 'Wardriver', 'Drive mode: 10 pings heard by a repeater', 60, p => [p.stats.driveHeard || 0, 10], { inf: 1 }],
     // ---- needs contacts: two-way contact with hams (a Handshake), AWARDS_REVIEW.md section 4
     ['ack', '✅', 'Delivered!', 'Get a direct message delivered (✓✓)', 15, p => [p.stats.acks, 1], { ct: 1 }],
-    ['shake', '🤝', 'Handshake', 'Two-way contact with a ham: you each have the other on your radio (proved by a ✓✓, a DM from them, a path return or a path discovery)', 30, p => [cnt(p.mutual), 1], { ct: 1 }],
-    ['social', '🦋', 'Social Butterfly', 'Two-way contact with 5 different hams', 60, p => [cnt(p.mutual), 5], { ct: 1 }],
-    ['mutual10', '🕸️', 'Club Net', 'Two-way contact with 10 different hams', 120, p => [cnt(p.mutual), 10], { ct: 1 }],
-    ['mutual25', '📇', 'Mesh Rolodex', 'Two-way contact with 25 different hams -- at least 10 of them listed in the P25X directory, known by P25, or set by you', 300, p => [Math.min(cnt(p.mutual), 15 + Math.min(10, muN(p, strong))), 25], { ct: 1 }],
-    ['mutual50', '🧙', 'Mesh Elmer\'s Book', 'Two-way contact with 50 different hams -- at least 25 of them listed in the P25X directory, known by P25, or set by you', 600, p => [Math.min(cnt(p.mutual), 25 + Math.min(25, muN(p, strong))), 50], { ct: 1 }],
     ['card', '🪪', 'Calling Card', 'A ham made two-way contact within 14 days of you handing out your contact card (copy, download or QR)', 40, p => [muN(p, e => e.card), 1], { ct: 1 }],
     ['card5', '🃏', 'Card Shark', '5 hams made two-way contact within 14 days of you handing out your card', 100, p => [muN(p, e => e.card), 5], { ct: 1 }],
     ['advok', '📢', 'Heard and Answered', 'A new ham made two-way contact within 24 hours of your advert', 30, p => [muN(p, e => e.adv), 1], { ct: 1 }],
@@ -131,16 +110,7 @@
     ['found5', '🚪', 'Welcome Mat', 'Path discovery answered by 5 different hams', 60, p => [muN(p, e => e.disc), 5], { ct: 1 }],
     ['intro', '🧑‍🤝‍🧑', 'Introducer', '5 times: you shared a ham you already have two-way contact with (📣 Share), and within 7 days a new ham within direct range of you made two-way contact with you', 25, p => [muN(p, e => e.intro), 5], { ct: 1 }],
     ['rpt3', '🗼', 'Across the Repeaters', 'Two-way contacts reached through 3 different home repeaters (2- or 3-byte path hashes)', 50, p => [distinct(p, e => e.rpt), 3], { ct: 1 }],
-    ['grid3', '🔲', 'Grid Neighbours', 'Two-way contacts in 3 different grid squares', 50, p => [distinct(p, e => e.grid), 3], { ct: 1 }],
-    ['grid6', '🧩', 'Regional Net', 'Two-way contacts in 6 grid squares', 120, p => [distinct(p, e => e.grid), 6], { ct: 1 }],
-    ['welcome', '🎉', 'Welcome Wagon', 'Two-way contact with a ham within 14 days of their callsign joining the P25X ham directory', 40, p => [muN(p, e => e.wel), 1], { ct: 1 }],
-    ['welcome5', '🏡', 'Mesh Elmer', 'Welcome 5 new hams to the P25X ham directory', 150, p => [muN(p, e => e.wel), 5], { ct: 1 }],
     ['still', '♻️', 'Still There', '10 hams still making two-way contact with you 30 days or more after the first time', 60, p => [muN(p, e => e.still), 10], { ct: 1 }],
-    ['gold', '🥇', 'Golden Packet', 'Prove a two-way exchange with a ham 20 km away (it answered YOUR packet)', 60, p => [rec(p, 'gold'), 20], { ct: 1 }],
-    ['gold25', '🏅', 'Gold Standard', 'A golden packet over 25 km', 120, p => [rec(p, 'gold'), 25], { ct: 1 }],
-    ['gold50', '👑', 'Golden Mountain', 'A golden packet over 50 km', 250, p => [rec(p, 'gold'), 50], { ct: 1 }],
-    ['gold100', '🌟', 'Golden Century', 'A golden packet over 100 km -- two-way, the hard way', 500, p => [rec(p, 'gold'), 100], { ct: 1 }],
-    ['goldshake', '🤝', 'Golden Handshake', 'A golden packet with a ham 20 km or more away that you\'ve swapped contacts with', 80, p => [p.stats.goldshake || 0, 1], { ct: 1 }],
   ].map(([id, ic, name, desc, xp, prog, f]) => Object.assign({ id, ic, name, desc, xp, prog }, f || {}));
   const BADGE = Object.fromEntries(BADGES.map(b => [b.id, b]));
   // season 1 trophies, for the "classic" shelf: the old names / descriptions (Hardware Zoo is retired)
@@ -189,7 +159,7 @@
     hops: { ic: '🔁', name: 'Most hops away', unit: 'hops', fmt: v => String(v), better: (a, b) => a > b },
     deep: { ic: '🌊', name: 'Weakest signal decoded', unit: 'dB SNR', fmt: v => v.toFixed(1), better: (a, b) => a < b - 0.05 },
     day: { ic: '🐝', name: 'Most hams in one day', unit: 'hams', fmt: v => String(v), better: (a, b) => a > b },
-    gold: { ic: '🥇', name: 'Golden packet (longest two-way)', unit: 'km', fmt: v => v.toFixed(1), better: (a, b) => a > b + 0.05, ct: 1 },
+    gold: { ic: '🥇', name: 'Golden Call (longest two-way)', unit: 'km', fmt: v => v.toFixed(1), better: (a, b) => a > b + 0.05 },
     rtt: { ic: '⚡', name: 'Fastest round trip (two-way, hams)', unit: 's', fmt: v => v.toFixed(1), better: (a, b) => a < b - 0.05, ct: 1 },
     tok: { ic: '🪙', name: 'Longest Golden Packet hand-off', unit: 'km', fmt: v => v.toFixed(1), better: (a, b) => a > b + 0.05 },
   };
@@ -283,6 +253,34 @@
       count: (kind, other) => Object.freeze({ r: NOT_HAM, counts: false, first: false, score: false, owner: null, why: 'the award engine did not load' }),
       cap: () => false, owners: () => ({}), isSelf: () => false, selfKeys: () => [], connected() {}, notMine() {}, addSelf: () => () => {}, creditKm: km => km };
     eng.addSelf(() => Object.keys(P().adminKeys || {}));   // a repeater you've logged in to as admin is yours: it never scores
+    // the shared awards (js/awards-kelly.js on awards-eval.js, awards-spec.md): every ham-meeting award is EARNED there, by the
+    // same rules as p25x.app; the engine above stays the XP / daily-cap layer. Store 'p25xAwards1' (synced), trust `self`.
+    const KAS = window.KellyAwardsShared;
+    const NOSH = { feed: () => [], view: () => [], migrate: () => [], classicS2: () => [], mergeGateway: () => 0, mergeRemote: () => 0, xpFor: () => 0, earned: () => [], ok: () => false, def: () => null, flush() {} };
+    const SH = KAS && KAS.create ? KAS.create({
+      store, demo: isDemo, me: () => { const c = myCall(); return { owner: c, calls: c ? [c] : [] }; }, keys: () => eng.selfKeys(),
+      newcomers: () => { const o = {}; for (const [c, t] of Object.entries(P().dirFirst || {})) if (t > 0) o[c] = t * 1000; return o; },   // P25X directory join times (s -> ms)
+      onEarned: (rec, aw) => awardEarned(rec, aw),
+    }) : NOSH;
+    let migDone = false;
+    function migrateOnce() {   // first real event: season-2 trophies -> shared records (self trust); gold/bridge/qso10 -> classic
+      if (migDone || isDemo()) return; migDone = true;
+      try { SH.migrate(real); for (const c of SH.classicS2(real)) if (!real.classic[c.badge]) real.classic[c.badge] = c.at; } catch { /* */ }
+    }
+    function awardEarned(rec, aw) {
+      if (!aw) return;
+      const tn = (SH.def() && SH.def().tierNames[rec.tier - 1]) || `tier ${rec.tier}`, xp = SH.xpFor(rec);
+      addEvent('data', `Mesh Quest award: ${aw.name} (${tn})`);
+      if (!quiet()) { pop(`<span class="mq-pop-ic">🏅</span><div><small>🎖️ AWARD · ${esc(tn.toUpperCase())}</small><b>${esc(aw.name)}</b><span>${esc(aw.desc)} · +${xp} XP${rec.trust === 'self' ? ' · self-recorded' : ''}</span></div>`, 'badge'); play('badge'); }
+      addXp(xp, aw.name);
+    }
+    const shSeen = {};
+    function shHeard(r, km, hops) {   // mesh.heard -> the shared evaluator; an advert storm doesn't re-run it for nothing new
+      const o = r.owner, e = shSeen[o], t = Date.now(), h = Number.isFinite(hops) ? hops : 9;
+      if (e && t - e.t < 300000 && km <= e.km && h >= e.h) return;
+      shSeen[o] = { t, km, h };
+      SH.feed('mesh.heard', { peer: r, km, hops: h });
+    }
     const fresh = (kind, owner) => { const e = eng.owners(kind)[owner]; return !e || utcDay(e.last) !== utcDay(Date.now()); };
     const saveSoon = (() => { let t; return () => { if (isDemo()) return; clearTimeout(t); t = setTimeout(() => { if (isDemo()) return; prune(); try { store.set('meshQuest2', real); } catch { /* */ } }, 2000); }; })();
     function prune() {
@@ -371,6 +369,7 @@
       const bar = $('#mq-xpbar'); if (bar) { bar.classList.remove('bump'); void bar.offsetWidth; bar.classList.add('bump'); }
     }
     function checkBadges() {
+      migrateOnce();
       const p = P();
       for (const b of BADGES) {
         if (p.badges[b.id]) continue;
@@ -478,12 +477,14 @@
       if (n.temp != null) p.stats.wx = 1;
       if ((n.speed && n.speed > 1) || (n.trail && n.trail.length >= 4)) p.stats.mobile = 1;
       const me = k.myPos();
+      let credKm = 0;
       if (ham && n.lat != null && n.lon != null && (n.lat || n.lon) && me) {
         const raw = k.distKm(me, n), g = grid(n.lat, n.lon, 4);
         L.grid = grid(n.lat, n.lon, 6);
         if (raw < 2000) {   // beyond that it's a bad position, not LoRa
           const km = eng.creditKm(n.key || `num:${n.num}`, raw, n.hops || 0);   // a direct node can claim at most 40 km
           if (km != null) {
+            credKm = km;
             L.km = Math.max(L.km || 0, km); L.brg = cardinal(k.bearing(me, n));
             mission('km', km);
             const extra = { who: name, num: n.num, lat: n.lat, lon: n.lon, snr: n.snr, hops: n.hops, myLat: me.lat, myLon: me.lon };
@@ -497,6 +498,7 @@
           addXp(20, 'grid');
         }
       }
+      if (ham && c.counts) shHeard(c.r, credKm, n.hops);
       checkBadges(); saveSoon();
     }
     function text(msg, dm) {
@@ -511,7 +513,25 @@
       const mine = (settings.myCall || '').toUpperCase();
       const mentioned = !dm && mine && new RegExp(`\\b${mine.replace(/[^A-Z0-9]/g, '')}\\b`, 'i').test(msg.text || '');
       if ((dm || mentioned) && now - ((dm ? p.lastTx[from] : p.lastTx.ch) || 0) < QSO_WINDOW) qso(msg.from);
+      if (!dm) chanReply(msg, now);
       checkBadges(); saveSoon();
+    }
+    // A channel reply as a no-contacts two-way proof (awards-spec 2.4 `chan-reply`): a channel message that mentions you
+    // (@[YourName]) within 30 min of YOUR channel message, from a name that resolves to exactly ONE keyed ham node.
+    // Plain text anyone can type, so the shared evaluator counts it at self trust only.
+    const CHAN_WIN = 30 * 60000;
+    function chanReply(msg, now) {
+      const p = P(), t = p.lastTx.ch || 0;
+      if (!t || now - t > CHAN_WIN || !msg || !msg.text) return;
+      let mine = ''; try { mine = String((k.myNum && k.nodeName ? k.nodeName(k.myNum()) : '') || settings.myName || '').trim().toLowerCase(); } catch { /* */ }
+      if (!mine || !String(msg.text).toLowerCase().includes('@[' + mine + ']')) return;
+      let sname = ''; try { sname = String(k.nodeName(msg.from) || '').trim().toLowerCase(); } catch { /* */ }
+      if (!sname) return;
+      let same = []; try { same = [...k.nodes()].filter(n => n && n.num !== k.myNum() && String(n.longName || n.name || '').trim().toLowerCase() === sname); } catch { /* */ }
+      const n = same.length === 1 && same[0].key && !String(same[0].key).startsWith('num:') ? same[0] : null;
+      const c = n ? eng.count('twoway', withKey(n, n.num), 'chan-reply', { dry: true }) : null;
+      if (!c || !c.counts || !c.r.ham) return;
+      SH.feed('mesh.twoway', { peer: c.r, how: 'chan-reply', matches: same.length, grid: n.lat != null && n.lon != null && (n.lat || n.lon) ? grid(n.lat, n.lon, 6) : undefined, km: 0 });
     }
     // a mesh QSO: only with a ham (a keyless channel sender is never one), counted by ham
     function qso(num) {
@@ -573,6 +593,7 @@
       const c0 = eng.count('shake', node, x.how, { dry: true });
       if (!c0.counts || !c0.r.ham) return;
       const call = c0.owner, r = c0.r; let e = p.mutual[call];
+      SH.feed('mesh.twoway', { peer: r, how: (KAS && KAS.HOW[x.how]) || x.how, grid: node.lat != null && node.lon != null && (node.lat || node.lon) ? grid(node.lat, node.lon, 6) : undefined, km: 0 });
       const isNew = !e;
       const c = isNew ? eng.count('shake', node, x.how) : c0;
       if (isNew) {
@@ -636,23 +657,29 @@
       }
       pruneP(p); checkBadges(); saveSoon();
     }
-    // A golden packet (js/meshpaths.js): now only a Golden Handshake -- g = {key, num, km (already capped), how, name, ham}
+    // A golden packet (js/meshpaths.js) used to be scored here from contacts and localStorage. Since the shared awards the
+    // Golden Packet is the gateway-checked Golden Call (gold.packet, js/meshgold.js); a local two-way is one more
+    // mesh.twoway proof (self trust) and the old gold trophies are classic. Kept for old callers: no gold record, no gold XP.
     function golden(g) {
-      if (!g || g.km == null) return;
-      const p = P(), st = g.ham ? Object.assign({}, g.ham, { key: g.key }) : withKey(nodeOf(g.num, g.key), g.num);
-      const c0 = eng.count('golden', st, g.how, { dry: true });
-      if (!c0.counts || !c0.r.ham) return;
-      if (g.key && PROOFS[g.how] && !p.mutual[c0.owner]) mutual({ key: g.key, num: g.num, name: g.name, type: 1, how: g.how, at: g.at });
-      const c = eng.count('golden', st, g.how);
+      // a proven two-way is one more `mesh.twoway` proof for the shared evaluator -- only the ones our own request produced
+      if (!g || !g.key || !PROOFS[g.how]) return;
+      const st = g.ham ? Object.assign({}, g.ham, { key: g.key }) : withKey(nodeOf(g.num, g.key), g.num);
+      if (g.ham && g.ham.ham && !g.ham.self) SH.feed('mesh.twoway', { peer: st, how: (KAS && KAS.HOW[g.how]) || g.how, km: 0 });
+    }
+    // A Golden Call the gateway confirmed (js/meshgoldcall.js): g = {km, with (callsign), hops, id}. The Golden Packet award itself is
+    // decided by the gateway and p25x.app (gold.packet); here: the record, the celebration, Mesh Quest XP, and one more
+    // two-way proof for the shared evaluator (trust self).
+    function goldenCall(g) {
+      if (!g || isDemo() || !(g.km >= 0)) return;
+      const call = normCall(g.with); if (!call) return;
+      const p = P(), first = !p.stats.golds;
       p.stats.golds = (p.stats.golds || 0) + 1;
-      if (p.mutual[c.owner]) p.stats.goldshake = 1;
-      const hops = g.out && (g.out.h || g.out.nums) ? (g.out.h || g.out.nums).length : null;
-      const first = !p.recs.gold;
-      const isRec = setRec('gold', g.km, { who: g.name, hops, lat: g.them && g.them.lat, lon: g.them && g.them.lon, myLat: g.me && g.me.lat, myLon: g.me && g.me.lon, gold: g });
-      const xp = first ? 100 : c.score ? 25 : 0;   // once per station per day
-      addXp(xp, 'golden packet');
-      if ((first || !isRec) && !quiet()) {   // a beaten record celebrates in setRec; the first ever and the rest here
-        pop(`<span class="mq-pop-ic">🥇</span><div><small>${first ? 'YOUR FIRST GOLDEN PACKET!' : 'GOLDEN PACKET'}</small><b>${esc(g.name || c.owner)} · ${g.km.toFixed(1)} km two-way</b><span>a Golden Handshake${xp ? ` · +${xp} XP` : ' · already counted today'}</span></div>`, 'qso', 9000, () => k.showGolden && k.showGolden(g));
+      SH.feed('mesh.twoway', { peer: Object.freeze({ owner: call, call, tier: 'verified', cls: 'station', self: false, src: 'p25' }), how: 'gp-qsl', km: g.km });
+      setRec('gold', g.km, { who: call, hops: g.hops });
+      const xp = first ? 100 : 25;
+      addXp(xp, 'Golden Call');
+      if (!quiet()) {
+        pop(`<span class="mq-pop-ic">🥇</span><div><small>${first ? 'YOUR FIRST GOLDEN CALL!' : 'GOLDEN CALL'}</small><b>${esc(call)} · ${g.km.toFixed(1)} km two-way</b><span>checked by the P25X gateway · +${xp} XP</span></div>`, 'qso', 9000);
         play(first ? 'record' : 'badge'); confetti(first ? 160 : 70, first ? 2 : 0);
       }
       checkBadges(); saveSoon();
@@ -720,6 +747,10 @@
       if (!a || typeof a !== 'object') return;   // the old answered(num) on a click (B2): nothing
       const p = P(), call = normCall(a.call), at = Number(a.at) || Date.now();
       if (!call || call === myCall()) return;
+      if (!isDemo() || KAS) {   // the CQ caller, then a two-way proof with them within 24 h earns CQ Hunter in the shared evaluator
+        const RPTc = /^VK\dR[A-Z]{2}$/;
+        SH.feed('mesh.cqans', { peer: Object.freeze({ owner: call, call, tier: a.verified ? 'verified' : 'probable', cls: RPTc.test(call) ? 'infra' : 'station', self: false, src: a.verified ? 'p25' : 'name' }), cqT: at });
+      }
       if (a.verified) {
         const RPT = /^VK\dR[A-Z]{2}$/, H = HCx(), infra = RPT.test(call) || !!(H && (H.CLUB_CALLS || []).includes(call));
         creditCq(Object.freeze({ ham: !infra, tier: 'verified', call, owner: call, cls: infra ? 'infra' : 'station', self: false, src: 'p25', why: `${call} on the gateway's P25-checked callers list`, demo: isDemo() }), call);
@@ -759,10 +790,33 @@
       boardAsk = xid ? { xid, at: Date.now() } : null; dirty('mesh');
     }
     function kfEvent(e) {
+      if (awAsk && e.t && e.t.xid === awAsk.xid) {
+        if (e.kind === 'tx-done') awAsk.delivered = Date.now();
+        else if (e.kind === 'tx-failed') { awAsk = null; if (!e.cancelled) toast('🏅', 'No answer from the P25X gateway', '', 'bad'); }
+        dirty('mesh'); return;
+      }
       if (!boardAsk) return;
       if (e.kind === 'tx-done') boardAsk.delivered = Date.now();
       else if (e.kind === 'tx-failed') { boardAsk = null; if (!e.cancelled) toast('🥇', 'No answer from the P25X gateway', '', 'bad'); }
       dirty('mesh');
+    }
+    // The P25 awards (and the gateway-checked Golden Packet / cross awards) are decided by p25x.app and the gateway, not here:
+    // KF op `awards` -> the gateway fetches https://p25x.app/api/awards/<CALL> (outbound only) -> a compact answer
+    // {app:'awards', call, at, e:[[award, tier, atSec, 'p'|'g']], pg:{award:[now, next]}}. Self-trust records never go in it.
+    let awAsk = null;
+    async function askAwards() {
+      if (isDemo()) { toast('🎮', 'Demo scores stay on this PC', 'Connect a real node to fetch your P25 awards', 'bad'); return; }
+      const xid = await k.kfRequest({ op: 'awards' }, 'asking the gateway for your P25 awards');
+      awAsk = xid ? { xid, at: Date.now() } : null; dirty('mesh');
+    }
+    function awardsReply(j) {
+      awAsk = null;
+      if (!j || j.error) { toast('🏅', 'P25 awards', (j && j.error) || 'no answer', 'bad'); dirty('mesh'); return; }
+      const TR = { p: 'p25x', g: 'gateway' }, d = SH.def(), v = d ? d.version : 1;
+      const earned = (j.e || []).map(r => ({ award: r[0], tier: r[1], at: (Number(r[2]) || 0) * 1000, defVersion: v, awardV: 1, defHash: d && d.hash, trust: TR[r[3]] || 'gateway', evidence: {} }));
+      const progress = {}; for (const [id, x] of Object.entries(j.pg || {})) if (Array.isArray(x)) progress[id] = { now: +x[0] || 0, next: x[1] == null ? null : +x[1], tier: +x[2] || 0 };
+      const n = SH.mergeGateway({ call: j.call, at: j.at || Date.now(), earned, progress });
+      toast('🏅', `P25 awards: ${n} earned`, j.call ? `for ${j.call}` : '', 'good'); dirty('mesh');
     }
     function boardReply(j) {
       boardAsk = null;
@@ -853,7 +907,7 @@
     }
 
     // ---------------------------------------------------------------- render
-    function setTab(t) { tab = t; store.set('meshQuestTab', t); if (t === 'trophies') { const p = P(); for (const id of Object.keys(p.badges)) p.seenBadges[id] = 1; saveSoon(); } dirty('mesh'); }
+    function setTab(t) { tab = t; store.set('meshQuestTab', t); if (t === 'trophies') { const p = P(); for (const id of Object.keys(p.badges)) p.seenBadges[id] = 1; p.seenAw = p.seenAw || {}; for (const r of SH.earned()) p.seenAw[r.award + '|' + r.tier] = 1; saveSoon(); } dirty('mesh'); }
     const fmtDate = t => t ? new Date(t).toLocaleDateString([], { day: 'numeric', month: 'short' }) : '';
     let lastSig = '', shownTab = null, calmT = 0;
     function render() {
@@ -864,9 +918,9 @@
       // the quick buttons blink while a mission wants them
       const open = new Set(p.mis.list.filter(m => !m.done).map(m => (missionDef(m.id) || {}).hot).filter(Boolean));
       $$('[data-mesh-quick]').forEach(b => { const q = b.dataset.meshQuick; b.classList.toggle('mq-hot', open.has('pos') && q === 'pos'); });
-      const unseen = Object.keys(p.badges).filter(id => !p.seenBadges[id]).length;
+      const unseen = Object.keys(p.badges).filter(id => BADGE[id] && !p.seenBadges[id]).length + SH.earned().filter(r => !(p.seenAw || {})[r.award + '|' + r.tier]).length;
       const boardStale = !p.board || Date.now() - p.board.got > 86400000;
-      const sig = [demo, p.xp, cnt(p.badges), unseen, JSON.stringify(p.mis.list), tab, p.board && p.board.got, cnt(p.log), cnt(p.grids), JSON.stringify(p.recs), p.streak.n, boardAsk && (boardAsk.delivered || 1), d.hams.length, (k.myPos() || {}).lat, cnt(p.mutual), hamCount(p), p.classicXp].join('|');
+      const sig = [demo, p.xp, cnt(p.badges), SH.earned().length, awAsk && (awAsk.delivered || 1), unseen, JSON.stringify(p.mis.list), tab, p.board && p.board.got, cnt(p.log), cnt(p.grids), JSON.stringify(p.recs), p.streak.n, boardAsk && (boardAsk.delivered || 1), d.hams.length, (k.myPos() || {}).lat, cnt(p.mutual), hamCount(p), p.classicXp].join('|');
       if (sig === lastSig) return; lastSig = sig;
       const me = k.myPos(), myGrid = me ? grid(me.lat, me.lon, 6) : '';
       $('#mq-lv').innerHTML = `<span class="mq-hex lv${lv}">${L0[2]}</span><div><small>LEVEL ${lv + 1}${demo ? ' · DEMO, NOT KEPT' : ' · SEASON 2'}</small><b>${esc(L0[1])}</b></div>`;
@@ -876,7 +930,7 @@
         ['🔥', p.streak.n || 0, 'day streak', p.streak.n > 1 ? 'hot' : ''],
         ['🤝', cnt(p.mutual), 'Handshakes', ''],
         ['🔲', myGrid || '—', 'your grid', ''],
-        ['🎖️', `${cnt(p.badges)}/${BADGES.length}`, 'trophies', unseen ? 'new' : ''],
+        ['🎖️', `${BADGES.filter(b => p.badges[b.id]).length + SH.earned().length}/${BADGES.length + (SH.def() ? SH.def().awards.reduce((a, x) => a + (x.status === 'active' ? x.tiers.length : 0), 0) : 0)}`, 'trophies', unseen ? 'new' : ''],
         ['🎯', `${p.mis.list.filter(m => m.done).length}/${p.mis.list.length}`, 'missions', ''],
       ].map(([ic, v, l, c]) => `<div class="mq-chip ${c}"><span>${ic}</span><b>${esc(String(v))}</b><small>${l}</small></div>`).join('');
       $$('#mq-tabs button').forEach(b => {
@@ -929,7 +983,16 @@
       const main = group(BADGES.filter(b => !b.ct)), ct = group(BADGES.filter(b => b.ct));
       const classic = Object.entries(p.classic || {}).filter(([id, t]) => t && (CLASSIC_META[id] || BADGE[id]));
       const rt = p.recs.rtt, rttTile = `<div class="mq-trophy${rt ? ' got' : ''}" title="A record, not a trophy: your fastest proven two-way exchange with a ham"><span>${rt ? '⚡' : '🔒'}</span><b>Fastest round trip</b><small>Record: your fastest two-way exchange with a ham (an ACK, path return or discovery)</small><em>${rt ? `${rt.v.toFixed(1)} s · ${esc(rt.who || '')}` : 'not set yet'}</em></div>`;
-      return `<div class="mq-trophies">${main.map((x, i) => item(x.b, x.got, x.pr, i)).join('')}`
+      const GI = { p25: '📡', mesh: '🛰️', gold: '🥇', cross: '🌐' }, aws = SH.view();
+      const awItem = (a, i) => {
+        const gotA = a.tier > 0, top = a.tiers.find(x => x.t === a.tier), f = a.next ? Math.min(1, a.now / a.next) : 1;
+        const tag = gotA ? (a.trust === 'self' ? '<em class="mq-tag classic" title="Computed by this Kelly from your own saved data: it never earns a p25x.app certificate">self-recorded</em>' : '<em class="mq-tag" title="Checked by the P25X gateway / p25x.app">verified</em>') : '';
+        return `<div class="mq-trophy${gotA ? ' got' : ''}${gotA && top && Date.now() - top.at < 86400000 ? ' fresh' : ''}" style="animation-delay:${Math.min(i, 20) * 0.03}s" title="${esc(a.desc)}">${tag}<span>${gotA ? GI[a.group] || '🏅' : '🔒'}</span><b>${esc(a.name)}${gotA ? ' · ' + esc(top.name) : ''}</b><small>${esc(a.desc)}</small>`
+          + (a.next ? `<div class="mq-prog"><i style="width:${Math.round(f * 100)}%"></i></div><em>${Math.floor(Math.min(a.now, a.next) * 10) / 10} / ${a.next}</em>` : `<em>${top ? fmtDate(top.at) : ''}</em>`) + '</div>';
+      };
+      const awHtml = aws.length ? `<h3 class="mq-th">🏅 Awards <small>-- the club's shared awards, the same rules as p25x.app: only other hams count, and only what happened on the air</small> <button class="btn ghost small" id="mq-awards-go" ${awAsk || isDemo() ? 'disabled' : ''}>${awAsk ? '📡 Asking…' : '📡 Get my P25 awards (via P25)'}</button></h3>`
+        + aws.map(awItem).join('') : '';
+      return `<div class="mq-trophies">${awHtml}${aws.length ? '<h3 class="mq-th">🎮 Mesh Quest trophies <small>-- game extras, not on the club board</small></h3>' : ''}${main.map((x, i) => item(x.b, x.got, x.pr, i)).join('')}`
         + `<h3 class="mq-th">🤝 Needs contacts <small>-- two-way contact with hams: you each have the other on your radio</small></h3>`
         + ct.map((x, i) => item(x.b, x.got, x.pr, i)).join('') + rttTile
         + (classic.length ? `<h3 class="mq-th">🏛️ Classic <small>-- season 1 trophies, kept for good; the new rules earn them again</small></h3>`
@@ -975,6 +1038,7 @@
       $('#mq-body').onclick = e => {
         if (e.target.closest('#mq-board-go')) return askBoard();
         if (e.target.closest('#mq-csv')) return csv();
+        if (e.target.closest('#mq-awards-go')) return askAwards();
         const r = e.target.closest('[data-rec]'); if (r) { const x = P().recs[r.dataset.rec]; if (x && x.gold && k.showGolden) k.showGolden(x.gold); else if (x && x.lat != null) k.showDx(x); return; }
         const ln = e.target.closest('[data-lnode]'); if (ln) k.focusNode(+ln.dataset.lnode);
       };
@@ -982,7 +1046,7 @@
       const q = $('#ms-quest'); if (q) { q.checked = !!ms.quest; q.onchange = () => { ms.quest = q.checked; k.save(); lastSig = ''; dirty('mesh'); }; }
     }
 
-    return { heard, text, sent, ack, trace, bridge, answered, online, pos, gw, golden, twoWay, token, gave, repeater, drive, boardReply, kfEvent, ownsXid: xid => !!(boardAsk && boardAsk.xid === xid), render, init,
+    return { awards: SH, goldenCall, awardsReply, askAwards, heard, text, sent, ack, trace, bridge, answered, online, pos, gw, golden, twoWay, token, gave, repeater, drive, boardReply, kfEvent, ownsXid: xid => !!(boardAsk && boardAsk.xid === xid) || !!(awAsk && awAsk.xid === xid), render, init,
       mutual, outreach, connected, notMine, isSelf: key => eng.isSelf(key), selfKeys: () => eng.selfKeys(), hamOf, creditKm: (key, km, hops, chainKm) => eng.creditKm(key, km, hops, chainKm), engine: eng,
       grid, cardinal, play, profile: P, scores, askBoard, isDemo };
   };

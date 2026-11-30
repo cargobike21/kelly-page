@@ -5,7 +5,7 @@
  * MeshCore positions from WHITELISTED node keys (js/igate-wl.js) -> APRS-IS, receive-only: never APRS-IS -> RF, never
  * message text, channel data or anything encrypted -- a position is the only thing this module ever takes in.
  *
- *   packet   CALL-SSID>APZKPG,qAO,IGATECALL-SSID:!DDMM.mmN/DDDMM.mmE>comment
+ *   packet   CALL-SSID>APKPGI,qAO,IGATECALL-SSID:!DDMM.mmN/DDDMM.mmE>comment
  *            qAO per aprs-is.net/q.aspx: "Receive-only IGates will use this exclusively for all packets gated to
  *            APRS-IS", and it names translated non-APRS sources (D-PRS) -- a MeshCore advert is one. '!' = no messaging.
  *   Gate     the decisions, in order: whitelist (default deny) -> valid position (0,0, range, no fix, stale by RECEIVE
@@ -30,7 +30,7 @@
   else root.KellyIgate = factory();
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
-  const TOCALL = 'APZKPG';            // APZ = the experimental tocall range (no registered one yet); bridge/kelly_igate.py has the same
+  const TOCALL = 'APKPGI';            // Registered Kelly Page iGate tocall (VK4XXX); no version suffix; bridge/kelly_igate.py has the same
   const SOFTWARE = 'KellyPage';
   const DEFAULTS = { maxAgeMin: 10, perStationS: 5, dedupS: 30, bucketS: 1, burst: 10, jitterS: 8, waitS: 10, queueMax: 20 };
   const OWN_MIN_MIN = { zero: 15, flood: 60 };   // own beacon over MeshCore: zero-hop / flood advert, minutes (MBUG: keep floods rare)
@@ -167,7 +167,7 @@
       if (queue.length >= cfg.queueMax) return drop('rate', 'queue full', key);
       last.set(key, { at: now(), lat: p.lat, lon: p.lon });
       if (last.size > 500) last.delete(last.keys().next().value);
-      queue.push({ key, entry, p: { lat: +p.lat, lon: +p.lon, src: p.src || '' }, due: now() + rand() * cfg.jitterS * 1000, queued: now() });
+      queue.push({ key, entry, p: { lat: +p.lat, lon: +p.lon, src: p.src || '', at: p.at }, due: now() + rand() * cfg.jitterS * 1000, queued: now() });
       return { verdict: 'queued' };
     }
     // -> the items whose delay is over AND got a token (oldest first); ones waiting longer than waitS are dropped
@@ -177,6 +177,7 @@
       for (let i = 0; i < queue.length;) {
         const q = queue[i];
         if (q.due > t) break;
+        if (t - q.queued > (cfg.jitterS + cfg.waitS) * 1000) { queue.splice(i, 1); stats.drop('unsent', 'expired while waiting', q.key); continue; }
         if (bucket.take()) { out.push(q); queue.splice(i, 1); continue; }
         if (t - q.due > cfg.waitS * 1000) { queue.splice(i, 1); stats.drop('rate', 'global rate limit', q.key); continue; }
         i++;

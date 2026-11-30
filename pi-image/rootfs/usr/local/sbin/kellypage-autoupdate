@@ -71,6 +71,11 @@ class Refused(Exception):
     pass
 
 
+class Ahead(Refused):
+    """The channel offers an older version than this Pi runs (installed by hand or from the gateway): refused, never
+    installed, but not a fault -- the timer would otherwise show "failed" until the channel catches up."""
+
+
 def read_conf(path=CONF):
     c = {"ENABLED": "0", "CHANNEL": "stable", "MANIFEST_URL": ""}
     try:
@@ -155,7 +160,7 @@ def check_manifest(token, keys, conf_channel, installed, bad):
         raise Refused("manifest channel %s, this Pi follows %s" % (p["channel"], conf_channel))
     new, cur = kpu1.parse_version(p["version"]), kpu1.parse_version(installed)
     if new < cur:
-        raise Refused("downgrade refused: %s is older than installed %s" % (p["version"], installed))
+        raise Ahead("downgrade refused: %s is older than installed %s" % (p["version"], installed))
     if new == cur:
         return None
     if p["version"] in bad:
@@ -230,6 +235,9 @@ def _run(P, force, check_only, getter, update, rollback, health):
 
     try:
         res = check_manifest(token, keys, channel, installed, read_bad(P["bad"]))
+    except Ahead as e:
+        log("warn", "%s -- nothing installed; this Pi is ahead of the %s channel" % (e, channel))
+        return OK
     except (Refused, kpu1.ManifestError) as e:
         log("err", "REFUSED: %s" % e)
         return EREFUSED

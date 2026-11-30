@@ -17,11 +17,14 @@ it. It re-checks every field and keeps its own global token bucket (1 line per s
                            page has gated (js/meshprs.js Gate): decoded and rendered AGAIN here with meshprs.py, so the
                            line is the spec's rendering of a real frame, never text from the page; record = the gated
                            message an ack answers (spec §6.2). A track history (MeshPRS 0x0A, spec §5.8) answers ONE
-                           result with a line per entry: {ok, packets, packet (joined), held, entries}
+                           result with a line per entry: {ok, packets, packet (joined), held, entries}. A live MeshPRS
+                           position that comes after a seq gap (frames missed before it) answers {ok, waiting: true,
+                           packet} and goes out up to HOLD_S later, timestamped HHMMSSh, after the entries of the track
+                           history the tracker sends when it is back in coverage -- every line in time order (spec §5.8)
   (this machine, or the bridge token -- ?token= or X-Kelly-Token)
 
   login    user CALL-SSID pass N vers KellyPage x.y [filter F]; nothing is ever sent unless the reply says "verified"
-  packet   SRC>APZKPG,qAO,IGATECALL:!DDMM.mmN/DDDMM.mmE>comment  (qAO = a receive-only iGate, aprs-is.net/q.aspx)
+  packet   SRC>APKPGI,qAO,IGATECALL:!DDMM.mmN/DDDMM.mmE>comment  (qAO = a receive-only iGate, aprs-is.net/q.aspx)
   keeps    a '#' keepalive every 2 min; 5 min without a byte from the server = dead, reconnect
   retry    exponential backoff with jitter, 30 s -> 10 min, never a tight loop (an unverified login waits the most)
   dry      logs what would be sent and never connects
@@ -49,7 +52,7 @@ from urllib.parse import parse_qs
 
 import meshprs
 
-TOCALL = "APZKPG"          # APZ = the experimental tocall range (no registered one yet); = js/igate.js TOCALL
+TOCALL = "APKPGI"          # Registered Kelly Page iGate tocall (VK4XXX); no version suffix; = js/igate.js TOCALL
 SOFTWARE = "KellyPage"
 DEFAULT_SERVER = ("aunz.aprs2.net", 14580)
 FALLBACK_SERVER = "rotate.aprs2.net"
@@ -136,6 +139,11 @@ SPEED_WINDOW_S = 3600.0        # only compare against a fix this recent
 SPEED_LIMITS = {"/b": 60.0, "/[": 25.0}   # bicycle, person (walker / jogger)
 SLOW_MIN_KM = 0.15
 HIST_KEEP_S = 1800.0            # live positions a track history is checked against: its entries are never over 30 min old
+# 2026-11-09: a tracker back in coverage sends its track history ~20-25 s after the first frame of its that draws an echo
+# (the 11-09 rides: 16:28:17 -> 16:28:37, 11:44:19 -> 11:44:39). The live position that ends a seq gap waits this long for
+# it, so the history's entries go out before it and aprs.fi, which plots in arrival order and drops a timestamp older than
+# the last, gets the whole track in time order. Nothing else waits; no history in time = the position goes out as it was.
+HOLD_S = 60.0
 RETRY_AGE_S = 45.0           # a position retry is sent 40-50 s after the original (spec §5.7): its fix is that old
 
 
@@ -607,6 +615,9 @@ class Igate:
         # station -> (newest fix time sent live, {(lat, lon) raw MeshPRS units: fix time}): what a track history is checked
         # against -- an entry already sent live, or older than a live fix already sent, stays in the rx log only (spec 5.8)
         self.live_pos: dict = {}
+        self.seq_last: dict = {}           # MeshPRS originator -> the last seq heard: a jump of 2+ = frames missed (spec §9.3)
+        # station -> [{t, line, raw, x, since}]: live positions held up to HOLD_S for the track history (spec §5.8)
+        self.waiting: dict = {}
         self.jumps = JumpGuard()           # impossible position jumps, per station (adverts and MeshPRS share it)
         self.privacy = PrivacyZone()       # the privacy switch: the owner's own stations hidden near home
         self.rx = RxLog()                  # the received-packet log, last 24 h (GET /api/igate/rx)
@@ -620,6 +631,7 @@ class Igate:
         self.alt = False                   # True: this try goes to FALLBACK_SERVER
         self.keeper = lambda: False        # set by the bridge (--keeper-local): the Pi's headless Kelly is on the node
         self.cfg_local = False             # the config in force came from this machine (the keeper)
+        self.beacon_active = False         # a legacy one-shot beacon temporarily owns the uplink
 
     def keeper_owns(self) -> bool:
         """The keeper is on the node and its iGate is on: another Kelly stands by (see http())."""
@@ -634,6 +646,8 @@ class Igate:
 
     # ---------------------------------------------------------------- config
     def configure(self, c: dict) -> dict:
+        if c.get('on') and self.beacon_active:
+            return {'ok': False, 'error': 'A one-shot APRS beacon is connecting; retry when it finishes'}
         call = str(c.get("call", "")).strip().upper()
         if c.get("on") and not valid_call_ssid(call):
             return {"ok": False, "error": "the iGate callsign must look like VK4XXX-10 (SSID 1-15)"}
@@ -674,12 +688,23 @@ class Igate:
             self.task = asyncio.get_event_loop().create_task(self._run())
 
     def _close(self):
+        self.verified = False
         if self.writer:
             try:
                 self.writer.close()
             except Exception:
                 pass
         self.writer = None
+        # These are live fixes awaiting MeshPRS history, never an outage backlog.
+        waiting, self.waiting = self.waiting, {}
+        for items in waiting.values():
+            for it in items:
+                self.dropped['offline'] += 1
+                try:
+                    for rec in rx_records(it['x'], {'ok': False, 'reason': 'APRS-IS disconnected'}):
+                        self.rx.add(rec)
+                except Exception:
+                    pass
 
     # ---------------------------------------------------------------- the connection
     async def _run(self):
@@ -760,17 +785,20 @@ class Igate:
                 status_at = now
 
     def _write(self, line: str):
-        self.writer.write((line + "\r\n").encode("ascii", "replace"))
+        self.writer.write((line + "\r\n").encode("ascii"))
         self.sent += 1
         self._log(f"> {line}")
 
     # ---------------------------------------------------------------- sending
     async def send(self, lines: list) -> list:
         out = []
+        self.flush_due()
         for x in lines[:20] if isinstance(lines, list) else []:
             x = x if isinstance(x, dict) else {}
             r = self._one(x)
             out.append(r)
+            if r.pop("_defer", False):          # held for its track history: logged when it is released (_release)
+                continue
             try:
                 for rec in rx_records(x, r):
                     self.rx.add(rec)
@@ -780,10 +808,21 @@ class Igate:
             try:
                 await self.writer.drain()
             except OSError:
-                pass
+                self._close()
         return out
 
     def _one(self, x: dict) -> dict:
+        # A browser can reconnect before its queued HTTP sends arrive. Never
+        # publish observations received before this APRS-IS connection began.
+        if not self.cfg.get('dry') and self.since and 'rxAt' in x:
+            try:
+                received = float(x['rxAt'])
+                stale = not math.isfinite(received) or received < self.since * 1000 or received > time.time() * 1000 + 60000
+            except (ValueError, TypeError):
+                stale = True
+            if stale:
+                self.dropped['late'] += 1
+                return {'ok': False, 'reason': 'late'}
         if "mprs" in x:
             return self._mprs(x)
         src = str(x.get("src", "")).strip().upper()
@@ -880,6 +919,7 @@ class Igate:
             self.dropped["invalid"] += 1
             self._log(f"! refused MeshPRS frame: {why}")
             return {"ok": False, "reason": "invalid"}
+        gap = self._seq_gap(f)
         if f["subtype"] == meshprs.HIST:
             return self._hist(f, rx)
         # a retry (decision 0030) left the tracker 40-50 s before this copy arrived: it is checked as ~45 s old
@@ -905,12 +945,58 @@ class Igate:
             self.dropped["duplicate"] += 1
             self._log(f"! MeshPRS duplicate (seq {f['seq']}, retry {f.get('retry', 0)}) from {f['src']} -- already sent")
             return {"ok": False, "reason": "duplicate"}
+        live = "_raw" in f and f["subtype"] in (meshprs.POS, meshprs.STA)
+        if live and (gap or self.waiting.get(f["src"])):  # frames missed before it, or one already waiting: in order
+            self.mprs_seen[dk] = now
+            return self._wait(f["src"], t, f"{f['src']}>{TOCALL},qAO,{self.cfg['call']}:{meshprs.stamped(info, int(t))}",
+                              f["_raw"], x, f["seq"])
         r = self._out(f"{f['src']}>{TOCALL},qAO,{self.cfg['call']}:{info}")
         if r.get("ok"):
             self.mprs_seen[dk] = now
-            if "_raw" in f and f["subtype"] in (meshprs.POS, meshprs.STA):
+            if live:
                 self._sent_live(f["src"], t, f["_raw"])
         return r
+
+    def _seq_gap(self, f: dict) -> bool:
+        """Remember the originator's seq; True when frames were missed just before this one (it jumped by 2-127, mod 256).
+        A retry repeats its seq (0) and a lower seq is a restart; neither is a gap."""
+        k = f["key"] or f["src"]
+        last = self.seq_last.get(k)
+        self.seq_last[k] = f["seq"]
+        return last is not None and 2 <= (f["seq"] - last) % 256 < 128
+
+    def _wait(self, src, t, line, raw, x, seq) -> dict:
+        """Hold a live position (already checked, timestamped) up to HOLD_S for the station's track history."""
+        if not self.cfg.get('dry') and not (self.verified and self.writer):
+            return self._out(line)
+        self.waiting.setdefault(src, []).append({"t": t, "line": line, "raw": raw, "x": x, "since": time.time()})
+        self._log(f"{src} seq {seq}: frames missed before it -- held up to {HOLD_S:.0f} s for its track history")
+        try:
+            asyncio.get_running_loop().call_later(HOLD_S + 0.5, self.flush_due)
+        except RuntimeError:
+            pass
+        return {"ok": True, "waiting": True, **({"dry": True} if self.cfg.get("dry") else {}), "packet": line, "_defer": True}
+
+    def _release(self, src, it) -> dict:
+        """Send one held live position now; its rx log record is written here, with what really happened."""
+        r = self._out(it["line"]) if self.cfg.get("on") else self._off()
+        if r.get("ok"):
+            self._sent_live(src, it["t"], it["raw"])
+        try:
+            for rec in rx_records(it["x"], r):
+                self.rx.add(rec)
+        except Exception:  # noqa: BLE001 -- the log must never stop gating
+            pass
+        return r
+
+    def flush_due(self, now=None):
+        """Send every station's held positions once the oldest has waited HOLD_S with no track history."""
+        now = time.time() if now is None else now
+        for src in [k for k, q in self.waiting.items() if q and now - q[0]["since"] >= HOLD_S]:
+            q = self.waiting.pop(src)
+            self._log(f"{src}: no track history within {HOLD_S:.0f} s -- {len(q)} held position(s) sent")
+            for it in q:
+                self._release(src, it)
 
     def _hist(self, f: dict, rx: int) -> dict:
         """A MeshPRS track history (spec §5.8, decision 0030): positions the tracker sent but never heard echoed, each an
@@ -933,14 +1019,16 @@ class Igate:
             self.dropped["duplicate"] += 1
             self._log(f"! MeshPRS duplicate (track history seq {f['seq']}, retry {f.get('retry', 0)}) from {src} -- already sent")
             return {"ok": False, "reason": "duplicate"}
-        per, sent, held, prev, dry = [], [], [], None, False
+        per, sent, held, prev, dry, go = [], [], [], None, False, []
         newest, seen = self.live_pos.get(src, (0.0, {}))
+        wait = self.waiting.get(src, [])
+        wraw = {it["raw"] for it in wait}
         for e, info, why in meshprs.hist_entries(f, {"rxAt": rx}):
             lat, lon, t = e["lat"] * 90 / 2 ** 23, e["lon"] * 180 / 2 ** 23, rx / 1000 - e["age"]
             # 2026-11-06: an entry behind the live track would draw a spike back to it on any map that plots in
             # arrival order, and one the tracker missed the echo of may already have gone out by its retry -- both stay
             # in the rx log / KML only. Entries newer than every live fix sent (a long hole) still go.
-            if not why and (e["lat"], e["lon"]) in seen:
+            if not why and ((e["lat"], e["lon"]) in seen or (e["lat"], e["lon"]) in wraw):
                 self.dropped["duplicate"] += 1
                 self._log(f"! track history entry from {src} ({e['age']} s old) already sent live -- not sent again")
                 per.append({"ok": False, "reason": "duplicate"})
@@ -971,13 +1059,25 @@ class Igate:
                 per.append({"ok": False, "reason": why})
                 held.append(f"{e['age']} s old: {why}")
                 continue
-            r = self._out(f"{src}>{TOCALL},qAO,{self.cfg['call']}:{info}")
-            per.append(r)
+            go.append((t, len(per), f"{src}>{TOCALL},qAO,{self.cfg['call']}:{info}", e["age"]))
+            per.append(None)
+        # the entries and the live positions held for them (_wait), in time order: aprs.fi gets one track, oldest first
+        self.waiting.pop(src, None)
+        if wait:
+            self._log(f"{src}: track history in -- {len(go)} entr{'y' if len(go) == 1 else 'ies'} and {len(wait)} held "
+                      f"position(s) sent in time order")
+        for it in sorted([(g[0], 0, g) for g in go] + [(w["t"], 1, w) for w in wait], key=lambda z: (z[0], z[1])):
+            if it[1]:
+                self._release(src, it[2])
+                continue
+            _t, i, line, age = it[2]
+            r = self._out(line)
+            per[i] = r
             if r.get("ok"):
                 sent.append(r["packet"])
                 dry = dry or bool(r.get("dry"))
             else:
-                held.append(f"{e['age']} s old: {r.get('reason')}")
+                held.append(f"{age} s old: {r.get('reason')}")
         if not sent:
             first = next((r for r in per if not r.get("ok")), {"reason": "invalid"})
             return {"ok": False, "reason": first.get("reason"), "entries": per}
@@ -1011,7 +1111,12 @@ class Igate:
             self.dropped["rate"] += 1
             self._log(f"! rate-limited: {line}")
             return {"ok": False, "reason": "rate", "packet": line}
-        self._write(line)
+        try:
+            self._write(line)
+        except OSError:
+            self._close()
+            self.dropped['offline'] += 1
+            return {'ok': False, 'reason': 'APRS-IS disconnected', 'packet': line}
         return {"ok": True, "packet": line}
 
     def status(self) -> dict:
@@ -1020,7 +1125,7 @@ class Igate:
                 "server": self.server, "verified": self.verified, "since": self.since, "uptime": round(now - self.since) if self.since else 0,
                 "retryIn": max(0, round(self.retry_at - now)) if self.state in ("waiting", "unverified") else 0,
                 "error": self.last_error, "sent": self.sent, "dropped": dict(self.dropped), "log": self.log[-LOG_MAX:], "tocall": TOCALL,
-                "keeper": self.keeper_owns(),
+                "keeper": self.keeper_owns(), "waiting": sum(len(q) for q in self.waiting.values()),
                 "privacy": {"on": bool(self.cfg.get("privacy")), "base": base_call(self.cfg.get("call")), "zoneM": PRIVACY_ZONE_M,
                             "home": bool(self.cfg.get("home")), "saved": bool(self.privacy.spot),
                             "bearing": self.privacy.bearing, "dist": self.privacy.dist}}

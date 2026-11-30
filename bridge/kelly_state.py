@@ -23,7 +23,7 @@ import os
 import time
 from pathlib import Path
 
-KEYS = ("meshQuest", "meshGold", "meshQuest2", "meshGold2", "rttyQuest", "fireQuest", "issQuest", "swQuest", "bleGames", "profile")
+KEYS = ("meshQuest", "meshGold", "meshQuest2", "meshGold2", "p25xAwards1", "rttyQuest", "fireQuest", "issQuest", "swQuest", "bleGames", "profile")
 MAX_BODY = 512 * 1024          # a POST
 MAX_VALUE = 256 * 1024         # one store, as JSON
 CAP = 500                      # a list

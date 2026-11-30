@@ -771,6 +771,8 @@ body.persona-shack .console-only, body.persona-console .shack-only, body:not([cl
 .trk-row > i { flex: 0 0 auto; width: 14px; height: 4px; border-radius: 2px; box-shadow: 0 0 8px currentColor; }
 .trk-row .u-txt { display: flex; flex-direction: column; min-width: 0; }
 .trk-row small { color: var(--dim); font-size: 11.5px; }
+.trk-row > i.dash { background: repeating-linear-gradient(90deg, currentColor 0 5px, transparent 5px 8px); }
+.mct-opts { align-items: flex-end; }
 
 /* ---- SSTV gallery viewer */
 .sv-pic { cursor: zoom-in; transition: transform .15s, box-shadow .15s; }

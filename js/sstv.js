@@ -66,7 +66,7 @@
   function startPayload(t) {
     const call = Array.from(String(t.call || '').slice(0, 16), ch => ch.charCodeAt(0) & 0x7F);
     const adr = t.to || t.dest || t.from ? [0, ...u24(t.to || 0), ...u24(t.dest || 0), ...u24(t.from || 0)] : [];
-    return [...u32(t.data.length), ...u16(t.chunks.length), MAXP, MIME_ID[t.mime] || 1, ...u16(t.w), ...u16(t.h), ...u32(t.crc), ...call, ...adr];
+    return [...u32(t.data.length), ...u16(t.chunks.length), t.chunk || MAXP, MIME_ID[t.mime] || 1, ...u16(t.w), ...u16(t.h), ...u32(t.crc), ...call, ...adr];
   }
   // Address trailer (optional): to = who takes and answers this hop (0 = anyone), dest = the radio
   // it's finally for (the gateway forwards it there), from = the radio that sent it.
@@ -118,12 +118,18 @@
   // only transmit while its Transparent session is open). onEvent({kind, ...}) reports
   // progress: tx-progress / tx-done / tx-failed / rx-progress / rx-done / need-answer.
   class Link {
+    // A transport-paced writer returns true after sending, so retry timers start at completion.
     // channelBusy(): true while the radio channel is in use (someone talking) -- nothing is sent then,
     // and answer timers pause, so a long over doesn't make a transfer give up.
     // me(): our own radio ID (0 = not known yet: take every picture) -- a picture addressed to
     // another radio (its START's "to") is ignored, frames and END included, so we never answer it.
-    constructor({ write, onEvent, now = () => Date.now(), channelBusy = () => false, me = () => 0 }) {
+    constructor({ write, onEvent, now = () => Date.now(), channelBusy = () => false, me = () => 0,
+      ackTimeout = () => ACK_TIMEOUT_MS, transportPaced = () => false, maxFrames = () => Infinity,
+      maxChunk = () => MAXP, maxBurst = () => BURST_MAX }) {
       this.write = write; this.onEvent = onEvent || (() => {}); this.now = now; this.channelBusy = channelBusy; this.me = me;
+      this.ackTimeout = ackTimeout;
+      this.transportPaced = transportPaced; this.maxFrames = maxFrames; this.writing = false;
+      this.maxChunk = maxChunk; this.maxBurst = maxBurst;
       this.queue = []; this.tx = new Map(); this.rx = new Map();
       this.nextBurstAt = 0; this.heardAt = 0; this.canWrite = false;
       this.splitter = new Splitter();
@@ -133,8 +139,9 @@
       const used = new Set([...this.tx.keys(), ...this.rx.keys()]);
       const free = []; for (let x = 1; x < 256; x++) if (!used.has(x)) free.push(x);
       const xid = free[Math.floor(Math.random() * free.length)] || 1;
-      const chunks = []; for (let i = 0; i < data.length; i += MAXP) chunks.push(Array.from(data.slice(i, i + MAXP)));
-      const t = { xid, data, chunks, mime, w, h, call, to, dest, from, crc: crc32(data), state: 'sending', sent: new Set(), rounds: 0, resent: 0,
+      const chunk = this.maxChunk(), chunks = [];
+      for (let i = 0; i < data.length; i += chunk) chunks.push(Array.from(data.slice(i, i + chunk)));
+      const t = { xid, data, chunk, chunks, mime, w, h, call, to, dest, from, crc: crc32(data), state: 'sending', sent: new Set(), rounds: 0, resent: 0,
         started: this.now(), finished: null, endAt: null };
       this.tx.set(xid, t);
       // pri 0 = answers / END retries, 1 = chunks the other side asked for again, 2 = a new picture:
@@ -246,19 +253,19 @@
     }
     // Every ~200 ms: END resends while waiting for an answer, housekeeping, then send a burst.
     tick() {
-      const now = this.now(), busy = this.channelBusy();
+      const now = this.now(), busy = this.channelBusy(), ackTimeout = this.ackTimeout() ?? ACK_TIMEOUT_MS;
       for (const t of this.tx.values()) {
         if (busy && t.state === 'waiting' && t.endAt) { t.endAt = now; continue; }   // the channel's in use: the other side can't answer yet
         if (t.short) {
-          if (t.state === 'waiting' && t.endAt && now - t.endAt > ACK_TIMEOUT_MS) {
+          if (t.state === 'waiting' && t.endAt && now - t.endAt > ackTimeout) {
             if (++t.tries >= SHORT_TRIES) { t.state = 'failed'; t.finished = now; this.onEvent({ kind: 'tx-failed', t }); continue; }
             t.endAt = null; t.state = 'sending'; t.resent++; this.queue.push({ pri: 0, fr: t.fr });
           }
           continue;
         }
-        if (t.state === 'waiting' && t.endAt && now - t.endAt > ACK_TIMEOUT_MS) {
+        if (t.state === 'waiting' && t.endAt && now - t.endAt > ackTimeout) {
           if ((t.tries = (t.tries || 0) + 1) > MAX_ROUNDS) { t.state = 'failed'; t.finished = now; this.onEvent({ kind: 'tx-failed', t }); continue; }
-          t.endAt = now; this.queue.push({ pri: 0, fr: frame(T.END, t.xid, t.chunks.length) });
+          t.endAt = null; this.queue.push({ pri: 0, fr: frame(T.END, t.xid, t.chunks.length) });
         }
       }
       for (const [xid, r] of this.rx) if (now - r.last > 300000) this.rx.delete(xid);
@@ -266,29 +273,58 @@
       this.pump();
     }
     pump() {
-      const now = this.now();
-      if (!this.canWrite || !this.queue.length) return;
+      const now = this.now(), paced = this.transportPaced();
+      if (!this.canWrite || this.writing || !this.queue.length) return;
       if (this.channelBusy()) { this.backoffDue = true; return; }
       if (this.backoffDue) { this.backoffDue = false; this.nextBurstAt = Math.max(this.nextBurstAt, now + Math.random() * BACKOFF_MS); return; }
-      if (now < this.nextBurstAt) return;
+      if (!paced && now < this.nextBurstAt) return;
       this.queue.sort((a, b) => a.pri - b.pri);
       if (this.queue[0].pri !== 0 && now - this.heardAt < RX_QUIET_MS) return;   // the other side is talking
-      const parts = []; let len = 0;
-      while (this.queue.length && len + this.queue[0].fr.length <= BURST_MAX) {
-        const fr = this.queue.shift().fr; parts.push(fr); len += fr.length;
-        const f = parse(fr), t = f && this.tx.get(f.xid);
-        if (t && f.type === T.DATA) t.sent.add(f.seq);
-        if (t && (f.type === T.END || (f.type === T.SHORT && t.short))) { t.endAt = now; if (t.state === 'sending') t.state = 'waiting'; }
-        if (t) this.onEvent({ kind: 'tx-progress', t });
+      const parts = [], maxFrames = this.maxFrames(this.queue[0].fr), maxBurst = this.maxBurst(); let len = 0;
+      while (this.queue.length && parts.length < maxFrames && len + this.queue[0].fr.length <= maxBurst) {
+        if (parts.length && this.maxFrames(this.queue[0].fr) === 1) break;
+        const fr = this.queue.shift().fr, f = parse(fr), t = f && this.tx.get(f.xid);
+        parts.push({ fr, f, t: f && f.type !== T.NACK && f.type !== T.ACK ? t : null, round: t?.rounds });
+        len += fr.length;
       }
       if (!parts.length) return;
-      const burst = new Uint8Array(len); let o = 0; for (const p of parts) { burst.set(p, o); o += p.length; }
-      this.write(burst);
-      this.nextBurstAt = now + airtimeMs(len) + GAP_MS;
+      const burst = new Uint8Array(len); let o = 0; for (const { fr } of parts) { burst.set(fr, o); o += fr.length; }
+      if (paced) {
+        this.writing = true;
+        const stillPending = () => parts.some(({ t }) => !t || t.state === 'sending' || t.state === 'waiting');
+        let write;
+        try { write = this.write(burst, stillPending); }
+        catch (error) { write = Promise.reject(error); }
+        Promise.resolve(write)
+          .then(sent => this.markSent(parts, this.now(), sent === true), () => this.markSent(parts, this.now(), false))
+          .finally(() => { this.writing = false; });
+      } else {
+        this.markSent(parts, now, true);
+        this.write(burst);
+        this.nextBurstAt = now + airtimeMs(len) + GAP_MS;
+      }
+    }
+    markSent(parts, now, sent) {
+      for (const { f, t, round } of parts) {
+        if (!t || t.state === 'done' || t.state === 'failed') continue;
+        if (!sent) {
+          t.state = 'failed'; t.finished = now;
+          this.queue = this.queue.filter(q => q.fr[3] !== t.xid || q.fr[2] === T.NACK || q.fr[2] === T.ACK);
+          this.onEvent({ kind: 'tx-failed', t });
+          continue;
+        }
+        if (f.type === T.DATA) t.sent.add(f.seq);
+        // Feedback can beat the bridge's HTTP response. Leave any new NACK round in charge.
+        if (t.rounds === round && (f.type === T.END || (f.type === T.SHORT && t.short))) {
+          t.endAt = now;
+          if (t.state === 'sending') t.state = 'waiting';
+        }
+        this.onEvent({ kind: 'tx-progress', t });
+      }
     }
     // Anything still to do over the air? (open transfers or frames waiting to go out)
     busy() {
-      if (this.queue.length) return true;
+      if (this.writing || this.queue.length) return true;
       for (const t of this.tx.values()) if (t.state === 'sending' || t.state === 'waiting') return true;
       return false;
     }

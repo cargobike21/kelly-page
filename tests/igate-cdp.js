@@ -35,7 +35,7 @@ const srv = http.createServer(async (req, res) => {
   if (u.pathname === '/api/igate/config') { B.config = await body(req); return J({ ok: true, status: status() }); }
   if (u.pathname === '/api/igate/send') {
     const b = await body(req); B.lines.push(...(b.lines || []));
-    return J({ results: (b.lines || []).map(l => ({ ok: true, packet: `${l.src}>APZKPG,qAO,${B.config.call}:!(fake)` })), status: status() });
+    return J({ results: (b.lines || []).map(l => ({ ok: true, packet: `${l.src}>APKPGI,qAO,${B.config.call}:!(fake)` })), status: status() });
   }
   if (u.pathname === '/wl.json') return J(B.wl);
   if (/^\/(api|ws|mesh|ble)/.test(u.pathname)) { res.writeHead(404); return res.end(); }
@@ -186,7 +186,7 @@ const srv = http.createServer(async (req, res) => {
       e = sel(); e.value = 'lpp:2:103'; e.dispatchEvent(new Event('change', { bubbles: true })); })()`);
     eq('A5 now the temperature: name + unit from the reading', await js(`[document.querySelectorAll('#ig-t-a tr')[4].querySelector('[data-f=name]').value, document.querySelectorAll('#ig-t-a tr')[4].querySelector('[data-f=unit]').value]`), ['Tempera', 'degC']);
     await js(`(() => { const r = document.querySelectorAll('#ig-t-a tr')[4], set = (f, v) => { const e = r.querySelector('[data-f=' + f + ']'); e.value = v; e.dispatchEvent(new Event('change', { bubbles: true })); }; set('name', 'Temp'); set('min', '-20'); set('max', '63.5'); })()`);
-    eq('preview: T# with the five values, PARM with the owner\'s names', await js(`(() => { const t = document.querySelector('#ig-t-prev').textContent; return [/^VK4ZR-1>APZKPG,qAO,VK4XXX-10:T#\\d{3},178,067,010,133,157,00000000$/m.test(t), /:VK4ZR-1  :PARM.Battery,Noise,TX air,RSSI,Temp,LowBat$/m.test(t)]; })()`), [true, true]);
+    eq('preview: T# with the five values, PARM with the owner\'s names', await js(`(() => { const t = document.querySelector('#ig-t-prev').textContent; return [/^VK4ZR-1>APKPGI,qAO,VK4XXX-10:T#\\d{3},178,067,010,133,157,00000000$/m.test(t), /:VK4ZR-1  :PARM.Battery,Noise,TX air,RSSI,Temp,LowBat$/m.test(t)]; })()`), [true, true]);
     await js(`document.querySelector('#ig-t-type-save').click()`);
     eq('saved as my own device type', await js(`JSON.parse(localStorage.getItem('kelly.igatePresets') || '[]').length === 1 && [...document.querySelectorAll('#ig-t-type option')].some(o => o.selected && o.value.startsWith('my-'))`), true);
     await js(`document.querySelector('#ig-t-save').click(); kelly.igate().render()`);

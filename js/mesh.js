@@ -318,7 +318,10 @@
     const gold = window.KellyMeshGold ? window.KellyMeshGold({ $, esc, store, toast, addEvent, dirty, ms, save: () => save(), fmtAgo: k.fmtAgo, currentPage: k.currentPage,
       session: () => st.session, caps: () => caps(), nodes: () => st.nodes.values(), node: num => st.nodes.get(num >>> 0), nodeName: num => nm(num), myNum: () => st.myNum,
       myPos: () => myPos(), myCall: () => (settings.myCall || '').toUpperCase(), distKm, online: () => st.status === 'on', isDemo: () => ms.link === 'demo' && !!st.link, ...awk,
-      sendDm: (num, text) => sendText(text, { to: num >>> 0, channel: 0 }), kfRequest: kfSafe, sfx: kind => sfx(kind), F: (fn, ...a) => F(fn, ...a) }) : null;
+      sendDm: (num, text) => sendText(text, { to: num >>> 0, channel: 0 }), kfRequest: kfSafe, sfx: kind => sfx(kind), F: (fn, ...a) => F(fn, ...a),
+      // the Golden Call's hashtag channel (js/meshgoldcall.js): the slot of a channel by name, and a flood text on it
+      chanIndex: name => { const c = (st.channels || []).filter(Boolean).find(x => String(chName(x.index)).toLowerCase() === String(name).toLowerCase()); return c ? c.index : -1; },
+      sendChannel: (i, text) => sendText(text, { to: M.BROADCAST, channel: i }, { tries: 1 }) }) : null;
     const GD = (fn, ...a) => { if (!gold) return; try { return gold[fn](...a); } catch (e) { console.warn('Golden Packet', fn, e); } };
     // APRS iGate (js/igateui.js via app.js k.igate): MeshCore positions only -- never texts, channels or anything encrypted
     const IG = (kind, x) => { if (ms.dev !== 'meshcore') return; MPU('feed', kind, x); if (!k.igate) return; try { k.igate(kind, x); } catch (e) { console.warn('APRS iGate', kind, e); } };
@@ -1101,6 +1104,7 @@
       addEvent('data', `${DEV_LABEL[ms.dev]} ${dm ? 'DM' : `#${chName(msg.ch)}`} from ${nm(msg.from)}: ${text}`);
       bridgeToP25(msg, dm);
       F('text', msg, dm);
+      if (!dm && !msg.mine) GD('channelText', msg, chName(msg.ch));   // #p25x-gold: Golden Call codes, a token handed on over the channel
       if (msg.from !== st.myNum && isSos(text)) {
         const n = st.nodes.get(msg.from) || {}, p = myPos(), c = { key: `n${msg.from}:${msg.t}`, src: 'node', mesh: DEV_LABEL[ms.dev], from: msg.from, name: nm(msg.from), short: short(msg.from),
           ham: !!n.licensed, hops: msg.hops, lat: n.lat, lon: n.lon, ch: msg.ch, chName: dm ? 'DM' : chName(msg.ch), text, t: msg.t, sos: true };
@@ -1450,7 +1454,8 @@
     }
     function gatewayReply(j) {
       if (j.app === 'meshboard') { F('boardReply', j); return; }
-      if (j.app === 'gold') { GD('gatewayReply', j); return; }
+      if (j.app === 'awards') { F('awardsReply', j); return; }   // the shared awards the gateway fetched from p25x.app
+      if (j.app === 'gold' || j.app === 'gp') { GD('gatewayReply', j); return; }   // gp = the Golden Call (js/meshgoldcall.js)
       if (j.app === 'hdir') { HCU('gatewayReply', j); return; }   // the P25X ham directory (js/hc-dir.js)
       if (j.app === 'meshcall') { gatewayCallers(j.rows, j.at); addEvent('network', `Mesh callers from the gateway: ${(j.rows || []).length}`); return; }
       if (j.app === 'meshsub') {

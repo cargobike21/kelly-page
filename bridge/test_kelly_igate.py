@@ -64,7 +64,7 @@ for src, name, want in V["ham_node"]:
     check(f"ham node {src} named {name!r} -> {want}", ki.ham_node(src, name) == want)
 for src, body in V["telemetry_bad"]:
     check(f"telemetry refused: {body!r}", not ki.telemetry_ok(src, body))
-check("tocall APZKPG", ki.TOCALL == "APZKPG")
+check("tocall APKPGI", ki.TOCALL == "APKPGI")
 check("CALL-SSID for the page's src: VK4XXX-9 ok, VK4XXX / -0 / -16 refused",
       ki.valid_call_ssid("VK4XXX-9") and not ki.valid_call_ssid("VK4XXX") and not ki.valid_call_ssid("VK4XXX-0") and not ki.valid_call_ssid("VK4XXX-16"))
 
@@ -185,11 +185,11 @@ async def live():
     check("login line: user CALL-SSID pass (computed) vers KellyPage 0.4.34",
           srv.lines and srv.lines[0] == f"user VK4XXX-10 pass {PC} vers KellyPage 0.4.34", srv.lines[:1])
     check("the log never shows the passcode", all(PC not in line for _, line in ig.log), ig.log)
-    check("status line sent once verified", await wait_for(lambda: "VK4XXX-10>APZKPG,TCPIP*:>Kelly Page MeshCore iGate" in srv.lines), srv.lines)
+    check("status line sent once verified", await wait_for(lambda: "VK4XXX-10>APKPGI,TCPIP*:>Kelly Page MeshCore iGate" in srv.lines), srv.lines)
     res = await ig.send([POS])
     check("send: ok", res[0]["ok"], res)
     check("send: the exact qAO packet reached APRS-IS",
-          await wait_for(lambda: "VK4XXX-9>APZKPG,qAO,VK4XXX-10:!2727.27S/15259.26E>MeshCore" in srv.lines), srv.lines)
+          await wait_for(lambda: "VK4XXX-9>APKPGI,qAO,VK4XXX-10:!2727.27S/15259.26E>MeshCore" in srv.lines), srv.lines)
     res = await ig.send([POS] * 12)
     check("bucket: burst 10 -- one used, nine more go, the rest dropped as rate", [x.get("reason") for x in res] == [None] * 9 + ["rate"] * 3, res)
     await asyncio.sleep(2.5)                        # let the bucket refill (1 s each)
@@ -197,8 +197,8 @@ async def live():
     TN = T["src"].split("-")[0] + " node"
     res = await ig.send([{"src": T["src"], "name": TN, "body": T["body"]}, {"src": T["src"], "name": TN, "body": T["defs"][0]}])
     check("telemetry: T# and PARM go as qAO lines for that station",
-          all(r["ok"] for r in res) and await wait_for(lambda: f"{T['src']}>APZKPG,qAO,VK4XXX-10:{T['body']}" in srv.lines
-                                                       and f"{T['src']}>APZKPG,qAO,VK4XXX-10:{T['defs'][0]}" in srv.lines), (res, srv.lines[-3:]))
+          all(r["ok"] for r in res) and await wait_for(lambda: f"{T['src']}>APKPGI,qAO,VK4XXX-10:{T['body']}" in srv.lines
+                                                       and f"{T['src']}>APKPGI,qAO,VK4XXX-10:{T['defs'][0]}" in srv.lines), (res, srv.lines[-3:]))
     res = await ig.send([{"src": "VK4XXX-12", "name": "VK4XXX Bike", "body": ":VK4XX-1  :Hi"}, {"src": "VK4XXX", "name": "VK4XXX Bike", "body": T["body"]}])
     check("telemetry: a message to someone else / no SSID refused", [x["reason"] for x in res] == ["invalid"] * 2, res)
     res = await ig.send([{**POS, "src": "VK4XXX"}, {**POS, "lat": 0, "lon": 0}, {**POS, "lat": 95}, "junk"])
@@ -238,7 +238,7 @@ async def unverified():
     check("unverified: retry waits (no tight loop)", ig.status()["retryIn"] >= 0 and srv.conns == 1, (ig.status(), srv.conns))
     res = await ig.send([POS])
     check("unverified: refuses to send", not res[0]["ok"] and "unverified" in res[0]["reason"], res)
-    check("unverified: no packet reached APRS-IS", not any("APZKPG" in line for line in srv.lines), srv.lines)
+    check("unverified: no packet reached APRS-IS", not any("APKPGI" in line for line in srv.lines), srv.lines)
     check("unverified: the error says so", "did not verify" in ig.status()["error"], ig.status())
     ig.configure({**CFG, "on": False})
     srv.srv.close()
@@ -363,6 +363,7 @@ async def mprs():
         rec = vec["config"]["records"][0]
         src = v["out"].split(">")[0]
         ig.mprs_seen.clear()                          # each vector stands alone (they share seqs)
+        ig.seq_last.clear()                           # ...and their seqs aren't one station's sequence (no gap hold)
         r = (await ig.send([{"mprs": v["hex"], "rxAt": now, "name": src.split("-")[0] + " node", **({"hops": v["config"]["hops"]} if "hops" in v.get("config", {}) else {}), "record": {"sender": rec["sender"], "id": rec["id"]}}]))[0]
         if ki.ham_call(src):
             check(f"mprs {v['id']}: the bridge renders the same line", r.get("packet") == v["out"], r)
@@ -431,7 +432,7 @@ async def hist():
     x = {"mprs": v1["hex"], "rxAt": now, "name": "VK4ABC Buddy"}
     r = (await ig.send([x]))[0]
     check("hist: one line per entry, oldest first, stamped receive time - age (= meshprs.check)", r.get("ok") and r.get("packets") == want, (r, want))
-    check("hist: the lines are '/DDHHMMz' timestamped positions", all(":/" in p and p.split(":/")[1][6] == "z" for p in r.get("packets", [])), r)
+    check("hist: the lines are '/HHMMSSh' timestamped positions", all(":/" in p and p.split(":/")[1][6] == "h" for p in r.get("packets", [])), r)
     check("hist: the jump guard is not updated by entries", f["src"] not in ig.jumps.good, ig.jumps.good)
     again = (await ig.send([x]))[0]
     check("hist: the same frame again (or its retry) is a duplicate", again == {"ok": False, "reason": "duplicate"}, again)
@@ -515,6 +516,73 @@ async def hist():
           r.get("ok") and (pf["lat"], pf["lon"]) in igm.live_pos.get(pf["src"], (0, {}))[1], (r, igm.live_pos))
 
 
+async def hold():
+    """2026-11-09: the live position that ends a seq gap waits up to HOLD_S for the track history, then the entries and it
+    go out in time order (the 16:24 -> 16:26 history -> 16:28 ride case); no history in time = it goes out as it was."""
+    import meshprs as mp
+    vec = json.loads((MPRS_VEC / "gateway.json").read_text(encoding="utf-8"))
+    h = mp.decode(bytes.fromhex(next(v for v in vec["vectors"] if v["id"] == "gw-hst-001")["hex"].replace(" ", "")))
+    p = mp.decode(bytes.fromhex(next(v for v in vec["vectors"] if v["id"] == "gw-001")["hex"].replace(" ", "")))
+    lat0, lon0 = p["lat"], p["lon"]
+    now = int(time.time() * 1000)
+
+    def pos(seq, ago_s, step):
+        f = dict(p, src=h["src"], key=h["key"], seq=seq % 256, lat=lat0 - 100 * step, lon=lon0 + 100 * step)
+        return {"mprs": mp.encode(f).hex(), "rxAt": now - ago_s * 1000, "name": "VK4ABC Buddy"}
+
+    def hist(seq, ages_steps):
+        ents = [{"age": a, "lat": lat0 - 100 * s, "lon": lon0 + 100 * s} for a, s in ages_steps]
+        return {"mprs": mp.encode(dict(h, seq=seq, entries=ents)).hex(), "rxAt": now, "name": "VK4ABC Buddy"}
+
+    def outs(ig):
+        return [line for _t, line in ig.log if line.startswith("> (dry run)")]
+
+    ig = ki.Igate()
+    ig.configure({**CFG, "call": vec["config"]["igate"], "dry": True})
+    a = (await ig.send([pos(10, 100, 0)]))[0]
+    check("hold: the first position goes straight out, untimestamped", a.get("ok") and not a.get("waiting") and ":!" in a["packet"], a)
+    c = (await ig.send([pos(12, 20, 4)]))[0]                       # seq 11 was lost: frames missed before this one
+    check("hold: a position after a seq gap waits for the track history (ok, waiting), HHMMSSh-stamped",
+          c.get("ok") and c.get("waiting") and c["packet"].split(":", 1)[1][:1] == "/" and c["packet"].split(":", 1)[1][7] == "h"
+          and "_defer" not in c and len(outs(ig)) == 1, (c, outs(ig)))
+    check("hold: ...its rx log record waits too", not [q for q in ig.rx.query() if q.get("seq") == 12], ig.rx.query())
+    check("hold: ...and status counts it", ig.status()["waiting"] == 1, ig.status())
+    r = (await ig.send([hist(13, [(50, 2)])]))[0]                 # the entry lies between the two live fixes
+    o = outs(ig)
+    check("hold: the history's entry and the held position go out in time order", r.get("ok") and len(o) == 3
+          and o[1].endswith(r["packets"][0]) and o[2].endswith(c["packet"]) and not ig.waiting, (r, o))
+    rc = [q for q in ig.rx.query() if q.get("seq") == 12]
+    check("hold: the held position's rx log record is written when it goes, with its outcome", len(rc) == 1 and rc[0]["r"] == "dry", rc)
+    check("hold: it is the station's newest live fix after that", abs(ig.live_pos[h["src"]][0] - (now / 1000 - 20)) < 1, ig.live_pos)
+    # no history in time: the held position (and one queued behind it) go when the oldest has waited HOLD_S
+    ig2 = ki.Igate()
+    ig2.configure({**CFG, "call": vec["config"]["igate"], "dry": True})
+    await ig2.send([pos(20, 110, 0)])
+    w1 = (await ig2.send([pos(23, 60, 1)]))[0]
+    w2 = (await ig2.send([pos(24, 30, 2)]))[0]
+    check("hold: a position behind a held one waits too, so it can't overtake it", w1.get("waiting") and w2.get("waiting")
+          and len(ig2.waiting[h["src"]]) == 2, (w1, w2))
+    ig2.flush_due(time.time() + ki.HOLD_S - 5)
+    check("hold: not released before HOLD_S", len(outs(ig2)) == 1, outs(ig2))
+    ig2.flush_due(time.time() + ki.HOLD_S + 1)
+    o = outs(ig2)
+    check("hold: no history within HOLD_S -> both go, in order", len(o) == 3 and o[1].endswith(w1["packet"]) and o[2].endswith(w2["packet"])
+          and not ig2.waiting, o)
+    check("hold: ...each with its rx log record", sorted(q["seq"] for q in ig2.rx.query() if q.get("seq") in (23, 24)) == [23, 24], ig2.rx.query())
+    # an entry that is the held fix itself (the tracker missed its echo) is a duplicate, not sent twice
+    ig3 = ki.Igate()
+    ig3.configure({**CFG, "call": vec["config"]["igate"], "dry": True})
+    await ig3.send([pos(30, 100, 0)])
+    await ig3.send([pos(32, 20, 3)])
+    r = (await ig3.send([hist(33, [(50, 1), (20, 3)])]))[0]
+    check("hold: a history entry equal to the held fix is a duplicate", [e.get("reason") if not e.get("ok") else "sent" for e in r["entries"]]
+          == ["sent", "duplicate"] and len(outs(ig3)) == 3 and not ig3.waiting, (r, outs(ig3)))
+    # seq arithmetic: consecutive (and across the wrap) is no gap; a retry (same seq) or a restart (lower) is no gap
+    ig4 = ki.Igate()
+    sg = lambda s: ig4._seq_gap({"key": "K", "src": "X", "seq": s})
+    check("hold: seq gaps mod 256", [sg(s) for s in (254, 255, 0, 0, 3, 1, 2)] == [False, False, False, False, True, False, False])
+
+
 async def fallback():
     """aunz.aprs2.net first; after a failed connection the next try goes to rotate.aprs2.net (spec §11)."""
     with socket.socket() as so:
@@ -533,6 +601,7 @@ asyncio.run(unverified())
 asyncio.run(dry())
 asyncio.run(mprs())
 asyncio.run(hist())
+asyncio.run(hold())
 asyncio.run(bike_speed())
 asyncio.run(privacy())
 asyncio.run(fallback())
@@ -620,7 +689,7 @@ try:
     st, hd, js = req("/api/igate/config", {"on": True, "call": "VK4XXX-10", "dry": True, "vers": "0.4.34"})
     check("bridge: config dry run", st == 200 and js.get("ok") and js["status"]["state"] == "dry", (st, js))
     st, hd, js = req("/api/igate/send", {"lines": [POS]})
-    check("bridge: send in dry run -> the packet", st == 200 and js["results"][0].get("packet") == "VK4XXX-9>APZKPG,qAO,VK4XXX-10:!2727.27S/15259.26E>MeshCore", js)
+    check("bridge: send in dry run -> the packet", st == 200 and js["results"][0].get("packet") == "VK4XXX-9>APKPGI,qAO,VK4XXX-10:!2727.27S/15259.26E>MeshCore", js)
     st, hd, js = req("/api/igate/rx?src=VK4XXX-9")
     check("bridge: GET /api/igate/rx -> that send, logged as dry", st == 200 and js.get("count", 0) >= 1 and js["recs"][-1]["r"] == "dry", (st, js))
     with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/igate/rx?format=kml&hours=1", timeout=10) as x:

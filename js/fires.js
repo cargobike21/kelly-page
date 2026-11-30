@@ -78,13 +78,19 @@
     const layer = () => Object.assign({ fire: true, road: true }, settings.firesLayers || {});
     const onPage = () => k.currentPage() === 'fires' && !document.hidden;
     const tab = () => { const b = $('[data-tabs="fires"] button.on'); return b ? b.dataset.tab : 'map'; };
+    function trafficStatus(d = S.d) {
+      if (!d || !d.x || !Array.isArray(d.x.f)) return 'unavailable';
+      const at = d.x.at || d.got;
+      if (!Number.isFinite(at) || Date.now() - at > 3600000) return 'unavailable';
+      return d.x.stale || d.xerr ? 'stale' : 'fresh';
+    }
 
     // one list of incidents from the answer: { id, src: fire|road, kind, sev 0-3, cls, icon, title, sub, extra, la, lo }
     function items(d = S.d) {
       if (!d) return [];
       const L = layer(), out = [];
       if (L.fire) for (const x of d.f || []) if (region() === 'all' || x.seq) out.push({ id: 'F' + x.i, src: 'fire', kind: x.k, sev: x.l, cls: 'fire l' + x.l + (x.k === 'B' ? ' kB' : ''), icon: '🔥', title: x.n, sub: `${FKIND[x.k] || 'Fire'} · ${x.s} · ${LEVEL[x.l]}`, extra: `🚒 ${x.v[0]} assigned, ${x.v[2]} on scene${x.w ? ' · ' + x.w : ''}`, la: x.la, lo: x.lo, when: x.t, seq: x.seq });
-      if (L.road && d.x) for (const [i, e, st, p, im, rd, loc, la, lo, u] of d.x.f || []) {
+      if (L.road && trafficStatus(d) !== 'unavailable') for (const [i, e, st, p, im, rd, loc, la, lo, u] of d.x.f || []) {
         const rk = RKIND[e] || RKIND.H, sev = e === 'C' ? 2 + (p > 1) : e === 'R' || /closed/i.test(im) ? 2 : p;
         out.push({ id: 'T' + i, src: 'road', kind: e, sev, cls: 'road ' + rk[2], icon: rk[0], title: `${rd || st}${loc ? ', ' + loc : ''}`, sub: `${rk[1]} · ${st} · ${im}`, extra: `Priority ${['low', 'medium', 'high'][p] || 'low'}`, la, lo, when: u, seq: 1 });
       }
@@ -143,7 +149,12 @@
       const a = S.ask; S.ask = null;
       if (j.error) { S.err = j.error; if (!(a && a.auto)) toast('🚨', 'SEQ Hazard Watch', j.error, 'bad'); dirty('fires'); return; }
       S.okN++;
+      const previous = S.d;
       S.d = { ...j, got: Date.now(), air: { bytes: r && r.data ? r.data.length : 0, secs: a && !a.demo ? (Date.now() - a.at) / 1000 : null } };
+      if (j.x) S.d.x = { ...j.x, at: j.x.at || (j.x.stale ? previous && previous.x && previous.x.at : Date.now()) };
+      else if (j.xerr && previous && trafficStatus(previous) !== 'unavailable') {
+        S.d.x = { ...previous.x, at: previous.x.at || previous.got, stale: 1 };
+      }
       if (r && r.data) { S.hex = Array.from(r.data, b => b.toString(16).padStart(2, '0')).join(''); store.set('firesHex', S.hex); badge('over_air'); k.addEvent('data', `Hazard Watch over P25: ${j.f.length} fire(s), ${j.x ? j.x.f.length : 0} road event(s), ${r.data.length} B`); }
       store.set('fires', S.d); S.err = j.xerr || '';
       if (j.x) badge('roads');
@@ -294,9 +305,11 @@
     // ------------------------------------------------------------ rendering
     function render() {
       const d = S.d;
-      $('#fw-when').textContent = d ? `QFD ${d.t ? new Date(d.t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '?'}${d.x ? ` · QLDTraffic ${d.x.t ? d.x.t.slice(11, 16) : '?'}` : ''} · received ${fmtAgo(d.got)}${d.stale ? ' · STALE' : ''}` : '';
+      const traffic = trafficStatus(d);
+      $('#fw-when').textContent = d ? `QFD ${d.t ? new Date(d.t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'checked'}${traffic === 'fresh' ? ` · QLDTraffic checked ${fmtAgo(d.x.at || d.got)}` : traffic === 'stale' ? ` · QLDTraffic LAST KNOWN ${fmtAgo(d.x.at || d.got)}` : layer().road ? ' · QLDTraffic UNAVAILABLE' : ''} · received ${fmtAgo(d.got)}${d.stale ? ' · STALE' : ''}` : '';
       $('#fw-phase').textContent = S.ask ? (S.ask.phase === 'gateway' ? 'Gateway fetching…' : 'Asking over P25…') : '';
-      const e = $('#fw-err'); e.hidden = !S.err; e.textContent = S.err;
+      const warning = S.err || (d && d.xerr) || (d && layer().road && traffic !== 'fresh' ? traffic === 'stale' ? 'Traffic is last-known data, not a current road-conditions check.' : 'Traffic data is unavailable. Road conditions are unknown.' : '');
+      const e = $('#fw-err'); e.hidden = !warning; e.textContent = warning;
       $('#fw-region').value = region(); $('#fw-every').value = String(every()); $('#fw-sfx').checked = settings.firesSfx !== false;
       $('#fw-lay-fire').checked = layer().fire; $('#fw-lay-road').checked = layer().road;
       const al = $('#fw-alert');
@@ -307,13 +320,16 @@
     }
     function renderMap() {
       if (!S.map) { initMap(); setTimeout(() => S.map && S.map.invalidateSize(), 50); }
-      const all = items(), d = S.d, x = d && d.x ? d.x.f : [];
+      const all = items(), d = S.d, traffic = trafficStatus(d), x = traffic !== 'unavailable' ? d.x.f : [];
       const fires = all.filter(i => i.src === 'fire').length, roads = all.filter(i => i.src === 'road' && 'CHG'.includes(i.kind)).length;
       const closed = x.filter(r => r[1] === 'R' || /closed/i.test(r[4])).length, flood = x.filter(r => r[1] === 'F').length;
       const avg = Q.times && Q.times.length ? Q.times.slice(-5).reduce((a, b) => a + b, 0) / Math.min(5, Q.times.length) : null;
-      $('#fw-cards').innerHTML = [['🔥', 'Fires', fires, fires ? 'warm' : 'calm'], ['💥', 'Road incidents', roads, roads ? 'warm' : 'calm'], ['⛔', 'Closures', closed, closed ? 'hot' : 'calm'], ['🌊', 'Flooded roads', flood, flood ? 'flood' : 'calm'], ['⏱️', 'Your avg response', avg == null ? '--' : avg.toFixed(1) + ' s', 'calm']]
+      const roadValue = n => traffic === 'unavailable' ? '--' : traffic === 'stale' ? n + '*' : n;
+      $('#fw-cards').innerHTML = [['🔥', 'Fires', d ? fires : '--', fires ? 'warm' : 'calm'], ['💥', 'Road incidents', roadValue(roads), roads || traffic !== 'fresh' ? 'warm' : 'calm'], ['⛔', 'Closures', roadValue(closed), closed ? 'hot' : traffic !== 'fresh' ? 'warm' : 'calm'], ['🌊', 'Flooded roads', roadValue(flood), flood ? 'flood' : traffic !== 'fresh' ? 'warm' : 'calm'], ['⏱️', 'Your avg response', avg == null ? '--' : avg.toFixed(1) + ' s', 'calm']]
         .map(([i, n, v, c]) => `<div class="fw-card ${c}"><span>${i} ${n}</span><b>${v}</b></div>`).join('');
-      $('#fw-list').innerHTML = all.map(it => { const nr = nearest(it.la, it.lo); return `<li class="sev${it.sev} ${it.src} ${S.sel === it.id ? 'sel' : ''}" data-i="${esc(it.id)}"><b>${it.icon} ${esc(it.title)}</b><span>${esc(it.sub)}</span><small>${esc(it.extra)} · 📡 ${nr.s.c} ${nr.d.toFixed(0)} km</small></li>`; }).join('') || `<li class="none">${d ? 'Nothing on these layers right now -- all quiet.' : 'No list yet -- press Refresh to ask the P25X gateway.'}</li>`;
+      const incomplete = !!(S.err || d && (d.xerr || d.stale) || layer().road && traffic !== 'fresh');
+      const empty = !d ? 'No list yet -- press Refresh to ask the P25X gateway.' : !layer().fire && !layer().road ? 'No layers selected.' : incomplete ? 'No incidents shown in the available data. Some data is stale or unavailable; this is not a confirmed all-clear.' : 'No incidents reported in the selected layers.';
+      $('#fw-list').innerHTML = all.map(it => { const nr = nearest(it.la, it.lo); return `<li class="sev${it.sev} ${it.src} ${S.sel === it.id ? 'sel' : ''}" data-i="${esc(it.id)}"><b>${it.icon} ${esc(it.title)}</b><span>${esc(it.sub)}</span><small>${esc(it.extra)}${it.src === 'road' && traffic === 'stale' ? ' · LAST KNOWN' : ''} · 📡 ${nr.s.c} ${nr.d.toFixed(0)} km</small></li>`; }).join('') || `<li class="none">${empty}</li>`;
       const it = all.find(i => i.id === S.sel), pn = $('#fw-dpanel');
       if (it) { const nr = nearest(it.la, it.lo), tg = tgFor(it);
         pn.innerHTML = `<div class="card-h"><h2>P25 dispatch panel</h2><span class="tag warn">SIMULATED</span></div><h3>${it.icon} ${esc(it.title)}</h3><p class="small">${esc(it.sub)}<br><span class="dim">${esc(it.extra)}${it.when ? ' · updated ' + esc(it.when.replace('T', ' ')) : ''}</span></p>

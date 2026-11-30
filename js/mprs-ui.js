@@ -417,7 +417,7 @@
         <div class="mprs-layer"><h4>③ APRS-IS line (TNC2)</h4>${t ? t.line ? `<div class="mprs-tnc2">${esc(t.line)}</div>` : `<p class="dim">No APRS line: ${esc(t.why)}</p>` : '<p class="dim">--</p>'}
           <p class="small">${g ? `${GSTATE[g.st][0]} <b>${esc(GSTATE[g.st][1])}</b>${g.reason ? ` -- <b>${esc(g.reason)}</b>: ${esc(P.WHY[g.reason] || '')}` : ''}${g.line && g.st !== 'queued' ? `<br><span class="mono small">${esc(g.line)}</span>` : ''}`
             : (st && !st.on) ? 'The iGate is off, so this frame was only shown, not offered to APRS-IS.' : (st && !st.mprs) ? 'MeshPRS gating is off on the APRS iGate page.' : 'No iGate verdict yet.'}</p>
-          <p class="dim small">Path: <code>SRC&gt;APZKPG,qAO,${esc((st && st.call) || 'IGATECALL')}</code> -- the MeshPRS tocall (shared by every MeshPRS gateway so APRS-IS merges their copies) and qAO (a receive-only gateway). Nothing else goes in the path (spec §11).</p></div>`;
+          <p class="dim small">Path: <code>SRC&gt;APKPGI,qAO,${esc((st && st.call) || 'IGATECALL')}</code> -- the registered Kelly Page iGate tocall and qAO (a receive-only gateway). Nothing else goes in the path (spec §11).</p></div>`;
       // hover a field: light its bytes (and the other way round)
       box.querySelectorAll('[data-f]').forEach(el => {
         el.onmouseenter = () => box.querySelectorAll(`[data-f="${el.dataset.f}"]`).forEach(x => x.classList.add('hl'));
@@ -450,7 +450,7 @@
           ${row('Connection', esc(b ? b.state : st.bridgeErr ? 'bridge: ' + st.bridgeErr : 'no Kelly bridge'))}
           ${row('Frames heard', s.heard)}${row('Queued', s.queued)}${row('Sent', st.out)}${row('Not sent', st.unsent)}
           ${row('Dropped', Object.values(s.drops).reduce((a, n) => a + n, 0))}${row('Stations on my list', st.listed)}</div>
-        <p class="dim small">Counts are the iGate's own, since it last reset (APRS iGate page). Tocall <code>APZKPG</code> (provisional, shared by every MeshPRS gateway),
+        <p class="dim small">Counts are the iGate's own, since it last reset (APRS iGate page). Tocall <code>APKPGI</code> (registered to Kelly Page),
           q-construct <code>qAO</code>, server ${esc(st.server)} with rotate.aprs2.net as the fallback. The passcode stays in the Kelly bridge.</p>`;
       const mine = {};
       for (const p of T.packets()) if (p.err) mine[p.err] = (mine[p.err] || 0) + 1; else if (p.gate && p.gate.st === 'drop') mine[p.gate.reason] = (mine[p.gate.reason] || 0) + 1;

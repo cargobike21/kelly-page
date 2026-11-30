@@ -1,8 +1,9 @@
-/* Kelly Page -- transports. Each one moves a latin-1 string of bytes to and
- * from the radio and calls onData(str) / onState(state, detail).
+/* Kelly Page -- radio transports. Tait links move latin-1 byte strings through
+ * onData(str). APX delivers complete application frames through onFrame().
  *
  *   SerialTransport  Chrome/Edge Web Serial straight to the radio's COM port
  *   SocketTransport  WebSocket to bridge/kelly_bridge.py (serial-over-IP, TCP)
+ *   ApxTransport     experimental same-origin APX application data bridge
  *   DemoTransport    a simulated Tait TP9400 that speaks real CCDI frames
  */
 (function (root) {
@@ -14,6 +15,193 @@
   class Base {
     constructor() { this.onData = () => {}; this.onState = () => {}; this.connected = false; }
     get label() { return 'transport'; }
+  }
+
+  const APX_FAMILY = { kelly: 1, sstv: 2, dnp3: 4 };
+  const APX_EFFICIENT_VERSION = 2, APX_WEATHER_SHORT = 8, APX_SMALL_RESULT = 16;
+  const APX_MAX_BATCH = 1024, APX_MAX_SMALL_RESULT = 448;
+
+  class ApxTransport extends Base {
+    constructor(token, { smallResults = false } = {}) {
+      super();
+      this.token = token;
+      this.smallResults = smallResults;
+      this.onFrame = () => {};
+      this.capabilities = 0;
+      this.version = 1;
+      this.radioId = 0;
+      this.cursor = 0;
+      this.leaseExpired = false;
+      this.leaseGeneration = 0;
+      this.abort = new AbortController();
+      this.pending = Promise.resolve();
+    }
+
+    get label() { return `APX USB data · ${this.radioId} · v${this.version}`; }
+
+    async request(path, body, signal = this.abort.signal) {
+      const headers = { 'X-Kelly-APX': '1', 'X-Kelly-Token': this.token };
+      const options = { headers, signal, cache: 'no-store', credentials: 'same-origin' };
+      if (body !== undefined) {
+        headers['Content-Type'] = 'application/json';
+        Object.assign(options, { method: 'POST', body: JSON.stringify(body) });
+      }
+      const response = await fetch(`/api/apx/${path}`, options);
+      if (response.status === 404) throw new Error('This Kelly bridge has no APX data endpoint.');
+      const result = await response.json();
+      if (!response.ok) {
+        const error = new Error(result.error || `APX bridge returned HTTP ${response.status}.`);
+        error.status = response.status;
+        error.code = result.code;
+        if (response.status === 409 && Number.isInteger(result.retry_after_ms)) error.retryAfter = result.retry_after_ms;
+        throw error;
+      }
+      return result;
+    }
+
+    async open() {
+      if (!/^https?:$/.test(location.protocol)) throw new Error('Open Kelly from the Pi bridge that serves the APX radio.');
+      const status = await this.request('status');
+      if (!status.enabled || !status.route?.ready) throw new Error(status.route?.reason || 'The APX USB route is unavailable.');
+      if (!status.persistent_receive_available) throw new Error('This bridge does not support an APX data session.');
+      if (!status.transmit_enabled) throw new Error('APX data transmission is disabled on the bridge.');
+      if (!Number.isInteger(status.radio_id) || status.radio_id < 1 || status.radio_id > 0xFFFFFE) throw new Error('Set the confirmed APX radio ID on the bridge.');
+      this.radioId = status.radio_id;
+      await this.negotiate();
+      this.connected = true;
+    }
+
+    async negotiate() {
+      let reply;
+      try {
+        reply = await this.post('hello', this.smallResults ? { small_results: true } : {});
+      } catch (error) {
+        if (!this.smallResults || error.status !== 400 || error.message !== 'HELLO request body must be empty') throw error;
+        reply = await this.post('hello', {}); // Older Pi bridge, which refuses the opt-in before transmitting.
+      }
+      if (!reply.ok || reply.status !== 'gateway_codec_negotiated' || !(reply.negotiated_families & 1)) {
+        throw new Error('The gateway did not confirm a Kelly data connection.');
+      }
+      this.capabilities = reply.negotiated_families;
+      this.version = reply.negotiated_version === APX_EFFICIENT_VERSION ? APX_EFFICIENT_VERSION : 1;
+      this.leaseGeneration++;
+      this.setLeaseExpired(false);
+    }
+
+    setLeaseExpired(expired) {
+      if (this.leaseExpired === expired) return;
+      this.leaseExpired = expired;
+      this.onState('lease');
+    }
+
+    connectionLost(message) {
+      if (!this.connected) return;
+      this.connected = false;
+      this.abort.abort();
+      this.onState('closed', message);
+    }
+
+    supports(family) {
+      if (!this.connected) return false;
+      if (family === 'sstv_batch') return this.version === APX_EFFICIENT_VERSION && this.supports('sstv');
+      if (family === 'weather_short') return this.supports('sstv_batch') && !!(this.capabilities & APX_WEATHER_SHORT);
+      if (family === 'small_result') return this.smallResults && this.supports('weather_short') && !!(this.capabilities & APX_SMALL_RESULT);
+      return !!(this.capabilities & APX_FAMILY[family]);
+    }
+
+    async post(path, body, stillPending = () => true) {
+      try { return await this.request(path, body); }
+      catch (error) {
+        if (!(error.retryAfter > 0 && error.retryAfter <= 5000)) throw error;
+        // The bridge refused admission before transmission. Wait for its next slot once.
+        await new Promise(resolve => setTimeout(resolve, error.retryAfter));
+        if (this.abort.signal.aborted) throw new Error('APX link closed.');
+        if (!stillPending()) return { ok: false, status: 'cancelled' };
+        return this.request(path, body);
+      }
+    }
+
+    send(family, bytes, stillPending = () => true) {
+      const pending = this.pending.then(async () => {
+        if (!stillPending()) return { ok: false, status: 'cancelled' };
+        if (family === 'small_result' || !this.supports(family)) throw new Error(`APX ${family} data is unavailable.`);
+        const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+        const body = { family, hex };
+        try { return await this.post('send', body, stillPending); }
+        catch (error) {
+          // The bridge only returns this code when the original operation transmitted nothing.
+          if (error.status !== 410 || error.code !== 'apx_session_expired') throw error;
+        }
+        if (!stillPending()) return { ok: false, status: 'cancelled' };
+        this.setLeaseExpired(true);
+        try { await this.negotiate(); }
+        catch (error) {
+          const message = `Could not renew the APX data session. ${error.message}`;
+          this.connectionLost(message);
+          throw new Error(message);
+        }
+        if (!stillPending()) return { ok: false, status: 'cancelled' };
+        if (!this.supports(family)) throw new Error(`The renewed APX session does not support ${family}. Try again from this page.`);
+        if ((family === 'sstv' || family === 'sstv_batch') && !this.supports('weather_short')) {
+          const sstv = root.KellySstv;
+          const frames = new sstv.Splitter().push(bytes);
+          if (frames.some(frame => frame.type === sstv.T.SHORT)) {
+            throw new Error('The renewed APX session uses full weather requests. Try again from this page.');
+          }
+        }
+        return this.post('send', body, stillPending);
+      });
+      this.pending = pending.catch(() => {});
+      return pending;
+    }
+
+    async readLoop() {
+      try {
+        while (this.connected) {
+          const leaseGeneration = this.leaseGeneration;
+          const data = await this.request(`events?after=${this.cursor}&wait=10`);
+          if (leaseGeneration !== this.leaseGeneration) continue;
+          if (data.connected === false) throw new Error('APX session closed. Connect again to resume data.');
+          if (!Array.isArray(data.events) || !Number.isSafeInteger(data.cursor) || data.cursor < this.cursor) {
+            throw new Error('Invalid APX event cursor.');
+          }
+          if (typeof data.session_expired === 'boolean') this.setLeaseExpired(data.session_expired);
+          if (data.gap) this.onState('error', 'Some APX receive events expired before Kelly could read them.');
+          for (const event of data.events) {
+            if (!Number.isSafeInteger(event.id) || event.id <= this.cursor || event.id > data.cursor) continue;
+            const small = event.family === 'small_result';
+            const limit = small ? APX_MAX_SMALL_RESULT : event.family === 'sstv' && this.supports('sstv_batch') ? APX_MAX_BATCH : 320;
+            if (this.supports(event.family) && typeof event.hex === 'string' && event.hex.length <= limit * 2 && /^(?:[a-f\d]{2})+$/i.test(event.hex)) {
+              const bytes = Uint8Array.from(event.hex.match(/../g), hex => parseInt(hex, 16));
+              if (!small) this.onFrame(event.family, bytes);
+              else {
+                const wireBytes = event.wire_bytes ?? bytes.length;
+                if (Number.isInteger(wireBytes) && wireBytes >= 16 && wireBytes <= APX_MAX_SMALL_RESULT &&
+                    Number.isInteger(event.xid) && event.xid > 0 && event.xid <= 255 &&
+                    Number.isInteger(event.correlation) && event.correlation > 0 && event.correlation <= 0xFFFFFFFF) {
+                  await this.onFrame(event.family, bytes, { xid: event.xid, correlation: event.correlation, wireBytes });
+                }
+              }
+            }
+            this.cursor = event.id;
+          }
+          this.cursor = data.cursor;
+          if (!data.events.length) await new Promise(resolve => setTimeout(resolve, 250));
+        }
+      } catch (error) {
+        this.connectionLost(error.message);
+      }
+    }
+
+    async close() {
+      const wasConnected = this.connected;
+      this.connected = false;
+      this.abort.abort();
+      if (wasConnected) {
+        try { await this.request('disconnect', {}, AbortSignal.timeout(3000)); } catch {}
+      }
+      this.token = '';
+    }
   }
 
   // ---------------------------------------------------------------- serial
@@ -240,5 +428,5 @@
     }
   }
 
-  root.KellyTransports = { SerialTransport, SocketTransport, DemoTransport, DEMO_UNITS };
+  root.KellyTransports = { SerialTransport, SocketTransport, ApxTransport, DemoTransport, DEMO_UNITS };
 })(window);

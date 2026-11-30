@@ -24,7 +24,7 @@
   else root.MeshPRS = factory(root.KellyMcDecode);
 })(typeof self !== 'undefined' ? self : this, function (MC) {
   'use strict';
-  const TOCALL = 'APZKPG', DATA_TYPE = 0xFF4D, CHANNEL = '#meshprs';   // decision 0012 (development values)
+  const TOCALL = 'APKPGI', DATA_TYPE = 0xFF4D, CHANNEL = '#meshprs';   // registered Kelly Page tocall; data type remains a development value
   const CHANNEL_KEY = '650fa1fd5d2c0bc01449a964a130ea1c';              // sha256('#meshprs')[0:16], spec §12.1 (hash 0xBA)
   const ALPHA = ' ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-/.', MAX40 = 40n ** 9n;
   const [POS, MSG, ACK, TLM, , OBJ, , QRY, NBR, STA, HIST] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
@@ -253,6 +253,11 @@
     const d = new Date(sec * 1000), z = n => String(n).padStart(2, '0');
     return z(d.getUTCDate()) + z(d.getUTCHours()) + z(d.getUTCMinutes()) + 'z';
   }
+  // HHMMSSh (UTC): a track history entry's own second, so fixes inside one minute keep their order (§5.8, decision 0035)
+  function hhmmss(sec) {
+    const d = new Date(sec * 1000), z = n => String(n).padStart(2, '0');
+    return z(d.getUTCHours()) + z(d.getUTCMinutes()) + z(d.getUTCSeconds()) + 'h';
+  }
 
   // the info field for a frame that passed the checks (§5.3, §6.5, §7.3, §8.2, §8.4, §10.3)
   // the hop count of the copy this gateway received (decision 0031), or null when it isn't known
@@ -289,13 +294,13 @@
     return drop('not gated');
   }
   // track history (spec §5.8): why one entry is not gated, or null; and every entry with its line or its reason. Each entry
-  // is a timestamped position: '/' ('@' with MSG) + DDHHMMz of (receive time - age), truncated to the minute
+  // is a timestamped position: '/' ('@' with MSG) + HHMMSSh of (receive time - age)
   const histProblem = e => e.age < 1 || e.age > HIST_AGE_MAX ? 'stale' : e.lat === 0 && e.lon === 0 ? '0,0' : null;
   function histEntries(f, cfg) {
     const rx = Math.floor(cfg.rxAt / 1000);
     return f.entries.map(e => {
       const why = histProblem(e);
-      return { e, why, info: why ? null : (f.msg ? '@' : '/') + ddhhmm(rx - e.age) + latlon(e.lat, e.lon, f.sym, f.amb) + posExt(e) };
+      return { e, why, info: why ? null : (f.msg ? '@' : '/') + hhmmss(rx - e.age) + latlon(e.lat, e.lon, f.sym, f.amb) + posExt(e) };
     });
   }
 

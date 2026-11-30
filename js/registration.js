@@ -14,7 +14,10 @@
  * Registering online: register() signs the service's one-time challenge with the device key (proof it holds the key)
  * and sends callsign + radio IDs; pickup() then collects the token once the admin has approved it (on open and hourly
  * while waiting). Kelly only talks to the service when the member registers, while waiting, and to renew.
- * window.KellyReg = { init, save, remove, register, pickup, refresh, status, REASONS }; window.KellyRegUI(ctx) = the card.
+ * On a bridge the wait is kept on the bridge too (kelly_ident.py pending.json), so whichever page is on it when the
+ * admin approves -- often the headless keeper -- collects the token; and every 5 min each page re-reads the bridge's
+ * token, so a token collected, renewed or removed by another page reaches it without a reload or a keeper restart.
+ * window.KellyReg = { init, save, remove, register, pickup, refresh, syncBridge, status, REASONS }; window.KellyRegUI(ctx) = the card.
  */
 (function (root) {
   'use strict';
@@ -69,14 +72,30 @@
     if (t && root.KellyToken && root.nacl) apply(t, check(t, null));
   })();
 
+  const onBridge = () => !!(st.ident && st.ident.kind === 'bridge');
   async function init() {
     try { st.ident = await root.KellyIdent.get(); } catch (e) { st.ident = null; }
-    const t = st.ident && st.ident.kind === 'bridge' ? st.ident.token || '' : lsToken();
+    const t = onBridge() ? st.ident.token || '' : lsToken();
     st.checked = true;
     apply(t, t ? check(t, st.ident ? st.ident.pub : null) : null);
+    if (onBridge() && st.payload && st.pending) setPending(null, true);        // collected by another page on this bridge
+    else if (onBridge() && !t) {
+      if (st.ident.pending) setPending(st.ident.pending, true);                 // sent from another page on this bridge
+      else if (st.pending) setPending(st.pending);                               // sent from here before the bridge kept it
+    }
     setInterval(tick, CHECK_MS);
+    if (onBridge()) setInterval(() => syncBridge().catch(() => { /* bridge away: next time */ }), BRIDGE_MS);
     tick();
     return status();
+  }
+  // every few minutes on a bridge: another page on it (a PC, a phone, the keeper) may have collected, renewed or removed
+  // the station's token, or sent a registration -- follow it without a reload. Local only: nothing goes online here.
+  const BRIDGE_MS = 300e3;
+  async function syncBridge() {
+    const b = await root.KellyIdent.bridgeState();
+    if (b.token !== st.token) apply(b.token, b.token ? check(b.token, st.ident.pub) : null);   // (a refused one stays '')
+    if (!st.payload && b.pending && !st.pending) { setPending(b.pending, true); pickup().catch(() => { /* next hour */ }); }
+    else if (st.pending && !b.pending && Date.now() - (st.pending.at || 0) > 60e3) setPending(null, true);   // answered elsewhere
   }
   // ---- the signed revocation list (KPV1, GET /api/revoked): best effort, hourly, online pages only (never file://). A token
   // whose jti or device is listed loses its entitlements (KellyEnt reason ENT_REVOKED). The highest seq seen is kept, so an
@@ -128,9 +147,11 @@
   }
   const unixNow = () => Math.floor(Date.now() / 1000);
   function fire() { for (const fn of listeners) { try { fn(status()); } catch (e) { /* a listener's fault */ } } }
-  function setPending(p) {
+  function setPending(p, local) {
     st.pending = p;
     try { if (p) root.localStorage.setItem(PENDING_KEY, JSON.stringify(p)); else root.localStorage.removeItem(PENDING_KEY); } catch (e) { /* storage off */ }
+    // on a bridge the wait is the station's, not this browser's: every page on it (the keeper too) collects the token
+    if (!local && onBridge()) root.KellyIdent.bridgePending(p).catch(() => { /* bridge away: this browser still waits */ });
     fire();
   }
 
@@ -225,7 +246,7 @@
     return { op: 'auth', i: p.jti, t, n, s: Tk().b64u(sig) };
   }
 
-  root.KellyReg = { init, save, remove, register, pickup, refresh, status, token: () => st.token, authRequest, turnstileInit, REASONS, REG_URL, on(fn) { listeners.push(fn); } };
+  root.KellyReg = { init, save, remove, register, pickup, refresh, syncBridge, status, token: () => st.token, authRequest, turnstileInit, REASONS, REG_URL, on(fn) { listeners.push(fn); } };
 
   // ---- Admin > Register this station. ctx: {$, esc, toast}
   root.KellyRegUI = function (ctx) {

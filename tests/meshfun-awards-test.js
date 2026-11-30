@@ -20,7 +20,7 @@ function world(o) {
     navigator: {}, matchMedia: () => ({ matches: true }) };
   vm.createContext(sb); sb.window = sb; sb.self = sb;
   vm.runInContext('(() => { const real = Date.now; Date.now = () => globalThis.__now || real(); })()', sb);
-  for (const f of ['hc-core.js', 'award-engine.js', 'meshfun.js']) vm.runInContext(fs.readFileSync(path.join(JS, f), 'utf8'), sb, { filename: f });
+  for (const f of ['hc-core.js', 'award-engine.js', 'awards-def.js', 'awards-eval.js', 'awards-kelly.js', 'meshfun.js']) vm.runInContext(fs.readFileSync(path.join(JS, f), 'utf8'), sb, { filename: f });
   const mem = o.mem || {}, writes = [];
   const store = { get: (k, d) => (k in mem ? JSON.parse(mem[k]) : d), set: (k, v) => { writes.push(k); mem[k] = JSON.stringify(v); } };
   const nodes = new Map(), dir = o.dir || {}, sent = [], toasts = [];
@@ -41,6 +41,8 @@ function world(o) {
   return { sb, k, fun, mem, writes, store, nodes, dir, sent, toasts, settings, flush, add, P: () => fun.profile(), at: ms => { sb.__now = ms; } };
 }
 const cnt = o => Object.keys(o || {}).length;
+// shared awards (js/awards-kelly.js on awards-eval.js): did this world earn award `id` tier `tier` (any trust)?
+const got = (w, id, tier) => w.fun.awards.earned().some(r => r.award === id && r.tier === (tier || 1));
 
 // ---------------------------------------------------------------- 1 migration
 {
@@ -79,8 +81,9 @@ const cnt = o => Object.keys(o || {}).length;
   const log5 = {}; ['VK4AAA', 'VK4BBB', 'VK4CCC', 'VK4DDD', 'VK4EEE'].forEach((c, i) => { log5[30 + i] = { name: c, qso: 1, dev: 'MeshCore', first: T0 - DAY }; });
   const w4 = world({ mem: { meshQuest: JSON.stringify({ xp: 10, badges: {}, log: log5 }) } });
   w4.fun.online();
-  t('mig: backfill earns the ladder (social) on the first check', w4.P().badges.social && w4.P().badges.shake, Object.keys(w4.P().badges));
-  t('mig: backfill earns no window award', !w4.P().badges.card && !w4.P().badges.welcome);
+  // CHANGED (awards-spec 2.4/5.2): backfilled name-only QSOs are not on-air proof, so they no longer earn the shared Mesh Contact ladder
+  t('mig: backfill earns no shared Mesh Contact (no on-air proof)', !got(w4, 'mesh.contact', 1) && cnt(w4.P().mutual) === 5, w4.fun.awards.earned());
+  t('mig: backfill earns no window award', !w4.P().badges.card && !got(w4, 'cross.welcome', 1));
 }
 
 // ---------------------------------------------------------------- 2 Handshakes: ladder, cap, self, type
@@ -92,14 +95,14 @@ const cnt = o => Object.keys(o || {}).length;
   let xp0 = w.P().xp;
   w.fun.mutual({ key: ns[0].key, num: ns[0].num, type: 1, how: 'ack' });
   t('shake: first Handshake stored by callsign', w.P().mutual[calls[0]] && w.P().mutual[calls[0]].key === ns[0].key && w.P().mutual[calls[0]].tier === 'verified', w.P().mutual);
-  t('shake: badge + 20 XP', w.P().badges.shake && w.P().xp - xp0 === 20 + 30, w.P().xp - xp0);
+  t('shake: badge + 20 XP', got(w, 'mesh.contact', 1) && w.P().xp - xp0 === 20 + 30, w.P().xp - xp0);
   xp0 = w.P().xp;
   w.fun.mutual({ key: ns[0].key, num: ns[0].num, type: 1, how: 'message' });
   t('shake: the same ham again: no XP, n++', w.P().xp === xp0 && w.P().mutual[calls[0]].n === 2);
   for (let i = 1; i < 5; i++) w.fun.mutual({ key: ns[i].key, num: ns[i].num, type: 1, how: 'path-return' });
-  t('shake: Social Butterfly at 5 hams', w.P().badges.social && cnt(w.P().mutual) === 5);
+  t('shake: Social Butterfly at 5 hams', got(w, 'mesh.contact', 2) && cnt(w.P().mutual) === 5);
   for (let i = 5; i < 10; i++) w.fun.mutual({ key: ns[i].key, num: ns[i].num, type: 1, how: 'ack' });
-  t('shake: Club Net at 10', w.P().badges.mutual10);
+  t('shake: Mesh Contact tier 3 at 10', got(w, 'mesh.contact', 3));
   t('shake: 10 scored today', w.P().aw.today.n.shake === 10, w.P().aw.today.n);
   xp0 = w.P().xp;
   w.fun.mutual({ key: ns[10].key, num: ns[10].num, type: 1, how: 'ack' });
@@ -147,7 +150,7 @@ const cnt = o => Object.keys(o || {}).length;
   w.fun.mutual({ key: n1.key, num: n1.num, type: 1, how: 'ack' });
   const e = w.P().mutual.VK4WAA;
   t('window: card, dir add and welcome attributed', e.card && e.dirw && e.wel && e.via === 'dir', e);
-  t('window: Calling Card, Welcome Wagon, In the Book', w.P().badges.card && w.P().badges.welcome && w.P().badges.listed, Object.keys(w.P().badges));
+  t('window: Calling Card, Welcome Wagon, In the Book', w.P().badges.card && got(w, 'cross.welcome', 1) && w.P().badges.listed, Object.keys(w.P().badges));
   // a ham already in the log before the card was handed out isn't attributed to it
   const w2 = world({});
   const n2 = w2.add(601, 'VK4WBB', 1); w2.fun.heard(n2);
@@ -192,7 +195,7 @@ const cnt = o => Object.keys(o || {}).length;
   // QSO: DM both ways with a ham; channel mention from a keyless sender is not a QSO
   const q = w.add(802, 'VK4QSO', 1); w.dir[q.key] = { c: 'VK4QSO', t: 1 };
   w.fun.sent({ to: 802, text: 'hi' }, true); w.fun.text({ from: 802, text: 'hi back' }, true);
-  t('qso: DM QSO with a ham counts', cnt(w.P().aw.ever.qso) === 1 && w.P().badges.qso);
+  t('qso: DM QSO with a ham counts', cnt(w.P().aw.ever.qso) === 1 && w.P().stats.qsos === 1);   // CHANGED: the Mesh QSO trophy is gone (a DM both ways is not the shared two-way proof)
   w.nodes.set(803, { num: 803, longName: 'VK4CHN' });   // keyless channel sender
   w.fun.sent({ to: 0, text: 'CQ CQ' }, false); w.fun.text({ from: 803, text: 'VK4XXX de VK4CHN' }, false);
   t('qso: channel mention from a keyless sender: no QSO', cnt(w.P().aw.ever.qso) === 1);
@@ -209,15 +212,14 @@ const cnt = o => Object.keys(o || {}).length;
   const a0 = w.P().xp; w.fun.ack({ to: 802, state: 'delivered' }); const a1 = w.P().xp; w.fun.ack({ to: 802, state: 'delivered' });
   t('ack: first per ham per day', a1 - a0 >= 5 && w.P().xp === a1 && w.P().stats.acks === 2, [a0, a1, w.P().xp]);
   // bridge: no XP
-  const b0 = w.P().xp; w.fun.bridge(); t('bridge: trophy, no per-message XP', w.P().xp - b0 === 40 && w.P().badges.bridge); const b1 = w.P().xp; w.fun.bridge(); t('bridge: second bridge no XP', w.P().xp === b1);
+  const b0 = w.P().xp; w.fun.bridge(); t('bridge: no XP, no local trophy (classic; Bridge Builder is gateway-verified now)', w.P().xp === b0 && w.P().stats.bridged === 1); const b1 = w.P().xp; w.fun.bridge(); t('bridge: second bridge no XP', w.P().xp === b1);
   // golden: hams only, once per station per day, goldshake
   const g = w.add(805, 'VK4GLD', 1); w.dir[g.key] = { c: 'VK4GLD', t: 1 };
   w.fun.golden({ key: g.key, num: 805, km: 25, how: 'ack', name: 'VK4GLD' });
-  t('golden: Golden Handshake + gold + Handshake', w.P().badges.goldshake && w.P().badges.gold && w.P().badges.gold25 && w.P().mutual.VK4GLD);
+  // CHANGED (awards-spec 3.5): the contact-based local Golden Handshake is gone -- Golden Packet is the gateway-checked Golden Call
+  t('golden: no local gold trophies or record any more', !w.P().badges.goldshake && !w.P().badges.gold && !w.P().recs.gold && !got(w, 'gold.packet', 1));
   const g0 = w.P().xp; w.fun.golden({ key: g.key, num: 805, km: 25.01, how: 'ack', name: 'VK4GLD' });
-  t('golden: same station same day: no XP', w.P().xp === g0, w.P().xp - g0);
-  const gr = w.P().recs.gold.v; w.fun.golden({ key: rpt.key, num: 800, km: 90, how: 'trace', name: 'rpt' });
-  t('golden: a repeater never scores gold', w.P().recs.gold.v === gr);
+  t('golden: no XP from a local golden', w.P().xp === g0, w.P().xp - g0);
   w.fun.twoWay({ key: rpt.key, num: 800, rtt: 900, how: 'trace' });
   t('rtt: hams only', !w.P().recs.rtt);
   w.fun.twoWay({ key: g.key, num: 805, rtt: 1200, how: 'ack' });
@@ -230,7 +232,7 @@ const cnt = o => Object.keys(o || {}).length;
   w.fun.answered(0); w.fun.answered(1234);
   t('cq: the old answered(num) gives nothing', !(w.P().stats.answered > 0));
   w.fun.answered({ call: 'VK4CQA', verified: true });
-  t('cq: verified caller credited at once', w.P().stats.answered === 1 && w.P().badges.hunt);
+  t('cq: verified caller credited at once (XP / counter); the CQ Hunter award waits for their two-way', w.P().stats.answered === 1 && !got(w, 'mesh.cqhunter', 1));
   w.fun.answered({ call: 'VK4CQA', verified: true });
   t('cq: once per caller per day', w.P().stats.answered === 1);
   w.fun.answered({ call: 'VK4CQB', verified: false });
@@ -312,7 +314,7 @@ const cnt = o => Object.keys(o || {}).length;
   w.fun.outreach('listed', { key: MYKEY, firstOf: { VK4NEW: Math.floor((T0 - DAY) / 1000) } });
   const n = w.add(1150, 'VK4NEW', 1); w.dir[n.key] = { c: 'VK4NEW', t: 1 };
   w.fun.mutual({ key: n.key, num: n.num, type: 1, how: 'ack' });
-  t('listed: In the Book + firstOf feeds Welcome Wagon', w.P().badges.listed && w.P().mutual.VK4NEW.wel && w.P().badges.welcome);
+  t('listed: In the Book + firstOf feeds Welcome Wagon', w.P().badges.listed && w.P().mutual.VK4NEW.wel && got(w, 'cross.welcome', 1));
   const d = world({}); d.sb.KellyAwards.addDemo(() => true); const y = d.add(1151, 'VK4YRS', 1);
   d.fun.mutual({ key: y.key, num: y.num, type: 1, how: 'ack', demo: true, yours: true });
   t('demo: the station marked yours never scores', !d.P().mutual.VK4YRS);
@@ -384,6 +386,104 @@ const cnt = o => Object.keys(o || {}).length;
   const l3 = JSON.parse(w3.mem.meshQuestKnown || '{}');
   t('S21 migration: kept locally', l3.card && l3.card.k[0] === 'abcdabcdabcdabcd' && l3.adv && l3.adv.k[0] === '1234123412341234', l3);
   t('statesync never carries meshQuestKnown', !require('fs').readFileSync(require('path').join(JS, 'statesync.js'), 'utf8').includes('meshQuestKnown'));
+}
+
+// ---------------------------------------------------------------- 10 the shared awards (js/awards-kelly.js on awards-eval.js, awards-spec.md)
+{
+  // Mesh Spotter: hams heard, one-way, self trust
+  const w = world({});
+  const hams = Array.from({ length: 5 }, (_, i) => { const c = `VK4S${String.fromCharCode(65 + i)}${String.fromCharCode(65 + i)}`; const n = w.add(2000 + i, c, 1, { lat: -27.5, lon: 152.95 + i * 0.02, hops: 0 }); w.dir[n.key] = { c, t: 1 }; return n; });
+  hams.forEach(n => w.fun.heard(n)); w.flush();
+  t('shared: 5 hams heard -> Ham Spotter tier 1 (self trust)', got(w, 'mesh.spotter', 1) && w.fun.awards.earned().find(r => r.award === 'mesh.spotter').trust === 'self', w.fun.awards.earned());
+  t('shared: Mesh DX credited from a direct ham (10 km+ -> tier 1)', got(w, 'mesh.dx', 1), w.fun.awards.view('mesh').find(a => a.id === 'mesh.dx'));
+  t('shared: records are written to p25xAwards1 (synced) and the evaluator state locally', !!w.mem.p25xAwards1 && !!w.mem.p25xAwards1State && JSON.parse(w.mem.p25xAwards1).earned['mesh.spotter|1'], Object.keys(w.mem));
+  const ssrc = require('fs').readFileSync(require('path').join(JS, 'statesync.js'), 'utf8');
+  t('shared: statesync carries p25xAwards1 but not its state', /p25xAwards1'/.test(ssrc) && !/p25xAwards1State/.test(ssrc));
+  // a repeater, a room and your own node never count
+  const rpt = w.add(2100, 'VK4RZZ rpt', 2, { lat: -27.5, lon: 152.96, hops: 0 }); w.dir[rpt.key] = { c: 'VK4RZZ', t: 2 };
+  const before = w.fun.awards.view('mesh').find(a => a.id === 'mesh.spotter').now;
+  w.fun.heard(rpt); w.flush();
+  t('shared: a repeater heard does not move Ham Spotter', w.fun.awards.view('mesh').find(a => a.id === 'mesh.spotter').now === before);
+}
+{
+  // chan-reply: a no-contacts two-way proof (self trust): mentions you, within 30 min of YOUR channel message, ONE keyed ham
+  const w = world({});
+  w.nodes.set(1, { num: 1, key: MYKEY, longName: 'Kim', type: 1 });
+  const n = w.add(2200, 'Bob', 1); w.dir[n.key] = { c: 'VK4BOB', t: 1 };
+  w.fun.text({ from: 2200, text: '@[Kim] hello' }, false); w.flush();
+  t('chan-reply: a mention with no channel message of yours first: nothing', !got(w, 'mesh.contact', 1));
+  w.fun.sent({ to: 0, text: 'anyone about?' }, false);
+  w.at(T0 + 20 * 60000);
+  w.fun.text({ from: 2200, text: '@[Kim] hello' }, false); w.flush();
+  t('chan-reply: a reply mentioning you within 30 min earns Mesh Contact (no contact swap, nothing in p.mutual)', got(w, 'mesh.contact', 1) && cnt(w.P().mutual) === 0, w.fun.awards.earned());
+  t('chan-reply: recorded as self trust', w.fun.awards.earned().find(r => r.award === 'mesh.contact').trust === 'self');
+  // too late
+  const w2 = world({}); w2.nodes.set(1, { num: 1, key: MYKEY, longName: 'Kim', type: 1 });
+  const n2 = w2.add(2201, 'Cat', 1); w2.dir[n2.key] = { c: 'VK4CAT', t: 1 };
+  w2.fun.sent({ to: 0, text: 'hi' }, false); w2.at(T0 + 31 * 60000);
+  w2.fun.text({ from: 2201, text: '@[Kim] hello' }, false); w2.flush();
+  t('chan-reply: 31 minutes later is too late', !got(w2, 'mesh.contact', 1));
+  // ambiguous name: two nodes called the same
+  const w3 = world({}); w3.nodes.set(1, { num: 1, key: MYKEY, longName: 'Kim', type: 1 });
+  const a1 = w3.add(2202, 'Dan', 1), a2 = w3.add(2203, 'Dan', 1); w3.dir[a1.key] = { c: 'VK4DAN', t: 1 }; w3.dir[a2.key] = { c: 'VK4DAN', t: 1 };
+  w3.fun.sent({ to: 0, text: 'hi' }, false); w3.at(T0 + 60000);
+  w3.fun.text({ from: 2202, text: '@[Kim] hello' }, false); w3.flush();
+  t('chan-reply: an ambiguous name (two nodes called Dan) earns nothing', !got(w3, 'mesh.contact', 1));
+  // a keyless sender / not a ham
+  const w4 = world({}); w4.nodes.set(1, { num: 1, key: MYKEY, longName: 'Kim', type: 1 });
+  w4.nodes.set(2204, { num: 2204, longName: 'Eve' });
+  w4.fun.sent({ to: 0, text: 'hi' }, false); w4.at(T0 + 60000);
+  w4.fun.text({ from: 2204, text: '@[Kim] hello' }, false); w4.flush();
+  t('chan-reply: a keyless channel name earns nothing', !got(w4, 'mesh.contact', 1));
+  const w5 = world({}); w5.nodes.set(1, { num: 1, key: MYKEY, longName: 'Kim', type: 1 });
+  w5.add(2205, 'Not A Ham', 1);
+  w5.fun.sent({ to: 0, text: 'hi' }, false); w5.at(T0 + 60000);
+  w5.fun.text({ from: 2205, text: '@[Kim] hello' }, false); w5.flush();
+  t('chan-reply: a name that is not a known ham earns nothing', !got(w5, 'mesh.contact', 1));
+}
+{
+  // passive path updates are no proof any more (awards-spec 2.4); the contact proofs still are
+  const src = require('fs').readFileSync(require('path').join(JS, 'meshpaths.js'), 'utf8');
+  const line = src.split('\n').find(l => l.includes("e.kind === 'path-updated'"));
+  t('paths: a passive path-updated no longer calls twoWay()', line && !/twoWay\(/.test(line), line);
+  t('paths: no local contact-based gold (canGold is off)', /const canGold = false &&/.test(src));
+}
+{
+  // migration: season-2 trophies -> shared records (self), gold/bridge/qso10 -> classic; once; nothing written at load; demo never writes
+  const mq = { v: 2, xp: 500, badges: { ham5: T0 - 5 * DAY, n10: T0 - 4 * DAY, dx10: T0 - 3 * DAY, shake: T0 - 3 * DAY, hunt: T0 - 2 * DAY, welcome: T0 - DAY, holder: T0 - DAY, first: T0 - 9 * DAY, gold: T0 - 2 * DAY, goldshake: T0 - 2 * DAY, bridge: T0 - 6 * DAY, qso10: T0 - 6 * DAY }, seenBadges: {}, recs: {}, log: {}, grids: {}, devs: {}, days: {}, streak: { n: 0, best: 0, last: '' },
+    mis: { day: '', list: [] }, stats: { sent: 0, rx: 0, cq: 0, qsos: 0, acks: 0, traces: 0, bridged: 0 }, sendXp: { day: '', n: 0 }, lastRx: {}, lastTx: {}, qsoAt: {}, board: null, mutual: {}, out: { card: [], local: [], flood: [], dirAdds: {}, share: {} }, dirFirst: {}, cqPend: {}, adminKeys: {}, classic: {}, classicXp: 0, classicRecs: {} };
+  const w = world({ mem: { meshQuest2: JSON.stringify(mq) } });
+  t('s2 migration: nothing written at load', !w.writes.length, w.writes);
+  w.fun.online(); w.flush();
+  const e = w.fun.awards.earned(), has = (a, tier) => e.find(r => r.award === a && r.tier === tier);
+  t('s2 migration: ham5+n10 -> mesh.spotter 1+2, dx10 -> mesh.dx 1, shake -> mesh.contact 1, hunt -> mesh.cqhunter 1, welcome -> cross.welcome 1, holder -> gold.holder 1',
+    has('mesh.spotter', 1) && has('mesh.spotter', 2) && has('mesh.dx', 1) && has('mesh.contact', 1) && has('mesh.cqhunter', 1) && has('cross.welcome', 1) && has('gold.holder', 1), e.map(r => r.award + '@' + r.tier));
+  t('s2 migration: every migrated record is self trust with an s2: reference', e.every(r => r.trust === 'self' && r.evidence.ref[0].startsWith('s2:')), e);
+  t('s2 migration: gold, goldshake, bridge, qso10 become classic', ['gold', 'goldshake', 'bridge', 'qso10'].every(id => w.P().classic[id]), w.P().classic);
+  t('s2 migration: no tier XP re-awarded for migrated records', w.P().xp < 520, w.P().xp);
+  t('s2 migration: records saved to p25xAwards1', w.mem.p25xAwards1 && JSON.parse(w.mem.p25xAwards1).mig > 0);
+  const w2 = world({ mem: { meshQuest2: w.mem.meshQuest2, p25xAwards1: w.mem.p25xAwards1, p25xAwards1State: w.mem.p25xAwards1State } });
+  w2.fun.online(); w2.flush();
+  t('s2 migration: a second load does not migrate again', w2.fun.awards.earned().length === e.length && w2.P().xp < 540, [w2.fun.awards.earned().length, e.length, w2.P().xp]);
+  // demo: a throwaway book; nothing stored
+  const wd = world({}); wd.sb.KellyAwards.addDemo(() => true);
+  const dn = wd.add(2300, 'VK4DEM', 1, { lat: -27.5, lon: 152.97, hops: 0 }); wd.dir[dn.key] = { c: 'VK4DEM', t: 1, demo: 1 };
+  wd.fun.heard(dn); wd.flush();
+  t('demo: nothing is stored in p25xAwards1', !('p25xAwards1' in wd.mem) && !wd.writes.includes('p25xAwards1'), wd.writes);
+}
+{
+  // the gateway's answer: only p25x / gateway records stick; the view labels them; a self-trust claim from the gateway is refused
+  const w = world({});
+  const n = w.fun.awards.mergeGateway({ call: 'VK4XXX', at: T0, earned: [
+    { award: 'p25.contact', tier: 2, at: T0 - DAY, trust: 'p25x' }, { award: 'gold.packet', tier: 1, at: T0, trust: 'gateway' }, { award: 'mesh.spotter', tier: 4, at: T0, trust: 'self' }, { award: 'nonsense.award', tier: 1, at: T0, trust: 'p25x' }] });
+  t('gateway: 2 records kept (self trust and unknown awards refused)', n === 2, n);
+  const v = id => w.fun.awards.view().find(a => a.id === id);
+  t('gateway: P25 Contact shows tier 2 verified, Golden Packet tier 1 verified, Spotter untouched', v('p25.contact').tier === 2 && v('p25.contact').trust === 'p25x' && v('gold.packet').tier === 1 && v('mesh.spotter').tier === 0);
+  t('gateway: the merge is written to p25xAwards1', w.mem.p25xAwards1 && JSON.parse(w.mem.p25xAwards1).gw.earned['p25.contact|2']);
+  // a Golden Call the gateway confirmed: XP, record, one more two-way proof (self) - but NO local gold.packet
+  const x0 = w.P().xp; w.fun.goldenCall({ km: 31.2, with: 'VK4GCA', hops: 1, id: 'abc' });
+  t('golden call: +100 XP first time, record set, a Mesh Contact proof, no self-trust gold.packet', w.P().xp - x0 >= 100 && w.P().recs.gold && w.P().recs.gold.v === 31.2 && got(w, 'mesh.contact', 1) && w.fun.awards.earned().filter(r => r.award === 'gold.packet' && r.trust === 'self').length === 0, [w.P().xp - x0, w.P().recs.gold]);
+  t('xp: a tier-1 Mesh Contact is worth 30 XP, as the trophy was', w.fun.awards.xpFor({ award: 'mesh.contact', tier: 1 }) === 30);
 }
 
 console.log(`meshfun-awards-test: ${pass} passed, ${fail} failed`);

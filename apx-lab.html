@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>APX data lab | Kelly Page</title>
+<link rel="stylesheet" href="css/apx-lab.css">
+<script defer src="js/ccdi.js"></script>
+<script defer src="js/apx-lab.js"></script>
+</head>
+<body>
+<main>
+  <p><a href="index.html">Kelly Page</a> / Experimental radio support</p>
+  <h1>Motorola APX data lab</h1>
+  <p class="lede">Help bring existing APX radios into Kelly. Start with a small, verifiable packet exchange through the radio’s USB network connection.</p>
+  <aside><strong>Bench preview:</strong> APX is not yet a supported replacement for the Tait radio backend. These controls test an opt-in packet adapter. A gateway receipt does not mean a radio user received or read a text.</aside>
+  <section aria-labelledby="connection-heading">
+    <h2 id="connection-heading">1. Check the Pi connection</h2>
+    <p>Open this page from your Pi’s Kelly bridge. The bridge must have APX settings configured. Keep the radio on the agreed P25X test channel.</p>
+    <label for="bridge-token">Bridge token <span>(if configured; held in this page only)</span></label>
+    <input id="bridge-token" type="password" autocomplete="off" spellcheck="false">
+    <button id="check" type="button">Check APX status</button>
+    <pre id="status" aria-live="polite">Not checked. No radio traffic has been sent.</pre>
+  </section>
+  <section aria-labelledby="handshake-heading">
+    <h2 id="handshake-heading">2. Test one gateway exchange</h2>
+    <p>The gateway needs the matching experimental APX adapter and an allowlisted test radio/site. This sends one small HELLO datagram and waits for a correlated reply. There are no automatic retries.</p>
+    <button id="hello" type="button" disabled>Send one HELLO via P25</button>
+  </section>
+  <section aria-labelledby="text-heading">
+    <h2 id="text-heading">3. Send one Kelly application text</h2>
+    <p>This is a Kelly data frame carried by the APX modem. It does not control the handset’s native TMS inbox. Gateway application routing must be connected before this becomes a user messaging feature.</p>
+    <label for="destination">Destination radio ID</label>
+    <input id="destination" type="number" min="1" max="16777215" value="5059999" inputmode="numeric">
+    <label for="message">Test text</label>
+    <textarea id="message" maxlength="200" rows="3">Kelly APX bench test</textarea>
+    <button id="send" type="button" disabled>Send one Kelly text frame</button>
+  </section>
+  <section aria-labelledby="progress-heading">
+    <h2 id="progress-heading">What each result proves</h2>
+    <dl>
+      <dt>USB and route checks</dt><dd>The Pi can identify the Motorola interface and select a narrow route. These checks do not establish over-air delivery.</dd>
+      <dt>Gateway codec negotiated</dt><dd>A matching WELCOME was received from the configured gateway. It advertises frame families, not a tested weather, image or text service.</dd>
+      <dt>Gateway envelope received</dt><dd>The gateway acknowledged a specific application envelope. End-user delivery and read status remain unknown.</dd>
+      <dt>Weather, SSTV and files</dt><dd>The proposed adapter carries the existing framed data formats. Service integration, pacing, reliable transfers and real radio tests are still required.</dd>
+      <dt>Native TMS</dt><dd>Motorola documents accessory text messaging. The programming cable protocol and this radio’s enabled options still need to be verified.</dd>
+    </dl>
+  </section>
+  <section aria-labelledby="result-heading"><h2 id="result-heading">Latest result</h2><pre id="result" role="status" aria-live="polite">No exchange requested.</pre></section>
+</main>
+</body>
+</html>

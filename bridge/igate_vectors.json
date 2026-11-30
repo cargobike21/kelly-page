@@ -22,13 +22,13 @@
   ],
   "packet": [
     [{"src": "VK4XXX-9", "igate": "VK4XXX-10", "lat": -27.4545, "lon": 152.9876, "sym": "/>", "comment": "MeshCore"},
-     "VK4XXX-9>APZKPG,qAO,VK4XXX-10:!2727.27S/15259.26E>MeshCore"],
+     "VK4XXX-9>APKPGI,qAO,VK4XXX-10:!2727.27S/15259.26E>MeshCore"],
     [{"src": "VK4ZQ-7", "igate": "VK4RBX-10", "lat": -27.61, "lon": 152.76, "sym": "/[", "comment": "  hi|there~é "},
-     "VK4ZQ-7>APZKPG,qAO,VK4RBX-10:!2736.60S/15245.60E[hithere"],
+     "VK4ZQ-7>APKPGI,qAO,VK4RBX-10:!2736.60S/15245.60E[hithere"],
     [{"src": "VK4XXX-9", "igate": "VK4XXX-10", "lat": -27.4545, "lon": 152.9876, "sym": "bad", "comment": "", "amb": 2},
-     "VK4XXX-9>APZKPG,qAO,VK4XXX-10:!2727.  S/15259.  E>"]
+     "VK4XXX-9>APKPGI,qAO,VK4XXX-10:!2727.  S/15259.  E>"]
   ],
-  "status": [["VK4XXX-10", "Kelly Page MeshCore iGate", "VK4XXX-10>APZKPG,TCPIP*:>Kelly Page MeshCore iGate"]],
+  "status": [["VK4XXX-10", "Kelly Page MeshCore iGate", "VK4XXX-10>APKPGI,TCPIP*:>Kelly Page MeshCore iGate"]],
   "telemetry": [
     {"name": "repeater preset, status", "src": "VK4XXX-12", "seq": 123, "map": {"a": [{"src": "st:battV", "name": "Battery", "unit": "V", "min": 3, "max": 4.5}, {"src": "st:noise", "name": "Noise", "unit": "dBm", "min": -130, "max": -53.5}, {"src": "st:txAir", "name": "TX air", "unit": "%", "min": 0, "max": 25.5}, {"src": "st:rssi", "name": "RSSI", "unit": "dBm", "min": -130, "max": -53.5}, {"src": "st:snr", "name": "SNR", "unit": "dB", "min": -20, "max": 31}], "b": [{"src": "st:battV", "op": "<", "v": 3.5, "name": "LowBat"}]}, "lpp": [], "st": {"battV": 4.12, "noise": -112, "rssi": -95, "snr": 7.5, "txAirS": 360, "rxAirS": 900, "uptimeS": 36000, "sentFlood": 300, "sentDirect": 60, "txQueue": 0, "errors": 0}, "body": "T#123,190,060,010,117,138,00000000", "defs": [":VK4XXX-12:PARM.Battery,Noise,TX air,RSSI,SNR,LowBat", ":VK4XXX-12:UNIT.V,dBm,%,dBm,dB,on", ":VK4XXX-12:EQNS.0,0.00588235,3,0,0.3,-130,0,0.1,0,0,0.3,-130,0,0.2,-20", ":VK4XXX-12:BITS.11111111,MeshCore via Kelly"]},
     {"name": "tracker preset, LPP battery", "src": "VK4ZR-9", "seq": 7, "map": {"a": [{"src": "lpp:*:116", "name": "Battery", "unit": "V", "min": 3, "max": 4.5}], "b": []}, "lpp": [{"ch": 1, "type": 116, "name": "voltage", "value": 3.98, "unit": "V"}], "st": null, "body": "T#007,167,,,,,00000000", "defs": [":VK4ZR-9  :PARM.Battery", ":VK4ZR-9  :UNIT.V", ":VK4ZR-9  :EQNS.0,0.00588235,3,0,1,0,0,1,0,0,1,0,0,1,0", ":VK4ZR-9  :BITS.11111111,MeshCore via Kelly"]},

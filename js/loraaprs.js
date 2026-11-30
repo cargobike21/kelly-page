@@ -25,7 +25,7 @@
   'use strict';
   const FEND = 0xc0, FESC = 0xdb, TFEND = 0xdc, TFESC = 0xdd;
   const KISS_SVC = '00000001-ba2a-46c9-ae49-01b0961f68bb', NUS_SVC = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
-  const TOCALL = 'APZKLY', PATH = 'WIDE1-1', MAX_MSG = 67;
+  const TOCALL = 'APKPGI', PATH = 'WIDE1-1', MAX_MSG = 67;
   const enc = new TextEncoder(), dec = new TextDecoder('latin1');
 
   // ---- KISS
@@ -131,7 +131,7 @@
     }
     return r;
   }
-  const KIND = { APLRT1: 'LoRa tracker', APLRG1: 'LoRa iGate', APLRFD: 'LoRa digi', APZKLY: 'Kelly', APLETK: 'LoRa tracker', APLIGA: 'LoRa iGate' };
+  const KIND = { APLRT1: 'LoRa tracker', APLRG1: 'LoRa iGate', APLRFD: 'LoRa digi', APKPGI: 'Kelly Page', APZKLY: 'Kelly (legacy)', APLETK: 'LoRa tracker', APLIGA: 'LoRa iGate' };
   const SYM = { '/[': 'Walker', '/>': 'Car', '/k': 'Truck', '/-': 'House', '/_': 'Weather', '/#': 'Digi', '/&': 'Gateway', '/b': 'Bike', '/<': 'Motorbike', '/v': 'Van', '/j': 'Jeep', '/r': 'Antenna', '/y': 'Yagi', '/s': 'Boat', '/O': 'Balloon', '/\'': 'Plane' };
   const hash = s => { let h = 0x811c9dc5; for (const c of enc.encode(s)) h = Math.imul(h ^ c, 0x01000193) >>> 0; return (h | 0x80000000) >>> 0; };
 
