@@ -37,7 +37,7 @@
       this.pending = Promise.resolve();
     }
 
-    get label() { return `APX USB data · ${this.radioId} · v${this.version}`; }
+    get label() { return `APX radio · ${this.radioId} · v${this.version}`; }
 
     async request(path, body, signal = this.abort.signal) {
       const headers = { 'X-Kelly-APX': '1', 'X-Kelly-Token': this.token };
@@ -62,7 +62,7 @@
     async open() {
       if (!/^https?:$/.test(location.protocol)) throw new Error('Open Kelly from the Pi bridge that serves the APX radio.');
       const status = await this.request('status');
-      if (!status.enabled || !status.route?.ready) throw new Error(status.route?.reason || 'The APX USB route is unavailable.');
+      if (!status.enabled || !status.route?.ready) throw new Error(status.route?.reason || 'The APX radio link is unavailable.');
       if (!status.persistent_receive_available) throw new Error('This bridge does not support an APX data session.');
       if (!status.transmit_enabled) throw new Error('APX data transmission is disabled on the bridge.');
       if (!Number.isInteger(status.radio_id) || status.radio_id < 1 || status.radio_id > 0xFFFFFE) throw new Error('Set the confirmed APX radio ID on the bridge.');

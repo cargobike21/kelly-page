@@ -1989,7 +1989,7 @@
   // One request on the air at a time; the gateway wants >= 4 s between one radio's requests.
   async function solPump() {
     if (sol.pend || !sol.queue.length || sol.busy) return;
-    if (!(homeParked() || apxSupports('kelly'))) { sol.err = apxLink() ? 'Connect the APX USB data link to read the controller.' : 'Park the radio in Transparent home (Admin › Data home) to read the controller.'; sol.queue = []; dirty('solar'); return; }
+    if (!(homeParked() || apxSupports('kelly'))) { sol.err = apxLink() ? 'Connect the APX radio link to read the controller.' : 'Park the radio in Transparent home (Admin › Data home) to read the controller.'; sol.queue = []; dirty('solar'); return; }
     const delay = (sol.nextAt || 0) - Date.now();
     if (delay > 0) { clearTimeout(sol.pumpTimer); sol.pumpTimer = setTimeout(solPump, delay); return; }
     const q = sol.queue.shift(); sol.busy = true;

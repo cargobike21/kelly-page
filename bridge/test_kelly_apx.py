@@ -25,7 +25,7 @@ class RouteTests(unittest.TestCase):
     def test_cli_is_opt_in_and_requires_explicit_source(self):
         parser = argparse.ArgumentParser()
         apx.add_args(parser)
-        default = apx.from_args(parser.parse_args([])).config
+        default = apx.from_args(parser.parse_args(['--apx-config', ''])).config
         self.assertFalse(default.transmit)
         self.assertFalse(default.interface)
         for args in (['--apx-enable-tx'], ['--apx-enable-tx', '--apx-interface', 'usb0']):
@@ -61,6 +61,55 @@ class RouteTests(unittest.TestCase):
                     commands = [call.args[0] for call in query.call_args_list]
                     self.assertTrue(any('fibmatch' in cmd for cmd in commands))
                     self.assertTrue(any('all' in cmd and 'default' in cmd for cmd in commands))
+
+    def test_station_config_file_used_only_without_cli_settings(self):
+        import tempfile
+        from pathlib import Path
+        parser = argparse.ArgumentParser()
+        apx.add_args(parser)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'apx.json'
+            good = {'interface': 'bnep0', 'local_ip': LOCAL, 'radio_id': 1234567, 'gateway': '192.0.2.1',
+                    'bt_address': '00:1B:44:11:3A:B7', 'transmit': True}
+            path.write_text(json.dumps(good))
+            config = apx.from_args(parser.parse_args(['--apx-config', str(path)])).config
+            self.assertEqual((config.interface, config.gateway, config.bt_address, config.transmit),
+                             ('bnep0', '192.0.2.1', '00:1B:44:11:3A:B7', True))
+            # explicit CLI settings win over the file
+            cli = apx.from_args(parser.parse_args(['--apx-config', str(path), '--apx-interface', 'usb0'])).config
+            self.assertEqual((cli.interface, cli.bt_address), ('usb0', ''))
+            for bad in ({**good, 'extra': 1}, {**good, 'bt_address': 'nope'}, {**good, 'transmit': True, 'interface': ''}):
+                path.write_text(json.dumps(bad))
+                self.assertFalse(apx.from_args(parser.parse_args(['--apx-config', str(path)])).config.interface)
+            path.write_text('{not json')
+            self.assertFalse(apx.from_args(parser.parse_args(['--apx-config', str(path)])).config.interface)
+
+    def test_bluetooth_pan_identity_replaces_usb_check_and_keeps_route_checks(self):
+        mac = '00:1B:44:11:3A:B7'
+        nap = '00001116-0000-1000-8000-00805f9b34fb'
+        def prop(t, v):
+            return {'type': t, 'data': v}
+        good_bt = [prop('b', True), prop('s', 'bnep0'), prop('s', nap)]
+        addr = [{'addr_info': [{'family': 'inet', 'local': LOCAL}]}]
+        route = [{'dev': 'bnep0', 'dst': GATEWAY, 'gateway': '192.168.132.1'}]
+        default_uplink = [{'dev': 'eth0', 'dst': 'default'}]
+        cases = [
+            ('PAN disconnected', [prop('b', False), prop('s', 'bnep0'), prop('s', nap)], False),
+            ('other interface', [prop('b', True), prop('s', 'bnep1'), prop('s', nap)], False),
+            ('not NAP role', [prop('b', True), prop('s', 'bnep0'), prop('s', '00001115-0000-1000-8000-00805f9b34fb')], False),
+            ('busctl unavailable', [FileNotFoundError()], False),
+            ('APX default route', good_bt + [addr, route, route, [*default_uplink, {'dev': 'bnep0', 'dst': 'default'}]], False),
+            ('host route only', good_bt + [addr, route, route, default_uplink], True),
+        ]
+        for name, outputs, expected in cases:
+            replies = [item if isinstance(item, Exception) else json.dumps(item) for item in outputs]
+            bt = apx.Backend(apx.Config(interface='bnep0', local_ip=LOCAL, gateway=GATEWAY, transmit=True, bt_address=mac))
+            with self.subTest(name=name), patch.object(apx.apx_usb_probe, 'interface_inventory') as usb, \
+                    patch.object(apx.subprocess, 'check_output', side_effect=replies):
+                self.assertEqual(bt._route()['ready'], expected)
+                usb.assert_not_called()
+        with self.assertRaises(ValueError):
+            apx.Config(interface='bnep0', bt_address='not-a-mac')
 
 
 class ExchangeTests(unittest.IsolatedAsyncioTestCase):

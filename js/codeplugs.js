@@ -136,7 +136,7 @@ window.KellyCodePlugs = {
    "GROUP CALL !!!",
    "STANDBY",
    "CALL ME PLZ",
-   "ALARM",
+   "A-HANG UP",
    "RACE OVER",
    "SEND DRONE",
    "PICKUP REQUEST",

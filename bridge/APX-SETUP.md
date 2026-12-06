@@ -1,6 +1,6 @@
-# Experimental APX USB data setup
+# Experimental APX data setup (USB lead or Bluetooth)
 
-This is an opt-in integration for a Linux Pi and an APX6000 USB data lead.
+This is an opt-in integration for a Linux Pi and an APX6000, by USB data lead or Bluetooth (see the end of this file).
 It does not replace the established Tait backend or expose the handset's native
 TMS inbox. Individual gateway services need end-to-end acceptance before use.
 
@@ -84,3 +84,43 @@ large transfers until airtime, voice deferral and recovery have been measured.
 
 Read [the frame protocol](APX-DATA-PROTOCOL.md) for the distinction between
 transport receipts, native TMS and inner application acknowledgements.
+
+## Bluetooth instead of the USB lead
+
+The APX's Bluetooth **PAN** (NAP) profile carries the same Terminal Data path as the USB
+lead. The radio is `192.168.132.1`, runs DHCP and hands the Pi `192.168.132.2`. The Pi's
+source address goes over RF without NAT. Passed on a bench Pi on 6 December 2026 through the installed bridge.
+
+**Setup, once per Pi:** turn Bluetooth on and discoverable on the APX, then run
+
+    sudo python3 /opt/kelly-page/bridge/apx_bt_setup.py --radio-id <APX ID>
+
+It finds the radio (`--mac` if there are two) and pairs, showing the passkey to check
+and accept on the radio. In the same session it brings up the PAN under the
+NetworkManager profile `kelly-apx-pan`, with only the gateway routed through the radio.
+It writes `/etc/kellypage/apx.json`, which `kelly_bridge.py` reads when no `--apx-*`
+options are given, then restarts `kelly-bridge`. It also installs
+`kelly-apx-pan.service`, which reconnects the PAN every 30 s after the radio is switched
+off and on. `--status` reports the link and route, and `--remove` undoes the setup.
+
+**Gateway approval:** a P25X administrator runs `p25x_apx_approve.py add <APX ID>` on
+the NUC. The radio is then allowed on any P25X repeater, and the running relay picks it
+up within 10 s.
+
+Things that bite:
+- **Pair and connect in one session.** Bring PAN up in the same session as the pairing.
+  If the first link closes before PAN connects, the radio forgets the pairing and later
+  attempts fail with "PIN or Key Missing" (BlueZ: "Invalid exchange (52)"). The setup
+  tool handles this. After one successful PAN session, reconnects work without
+  re-pairing.
+- **Never use the radio's default route.** The radio pushes one, and a host that uses it
+  sends its background DNS and ping probes over the air. A Windows PC did this about 30
+  times in 14 minutes. Never leave a Windows PC on the APX PAN.
+- **Leave the DUN modem alone.** Opening the radio's Bluetooth DUN modem profile while
+  PAN is in use drops the PAN link.
+- **Readiness check.** With `bt_address` set, the bridge asks BlueZ (Network1) whether
+  that radio's NAP link is connected on the configured interface. This replaces the USB
+  identity check. The host-route and no-default-route checks still apply.
+- **First-reply delay.** The APX can hold an uplink for anything from about 1 s to over
+  a minute before it goes on air, and can be slow to acknowledge the gateway's reply.
+  When an offer goes unanswered, the bridge falls back to a smaller protocol version.

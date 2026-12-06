@@ -13,6 +13,7 @@ import ipaddress
 import json
 import math
 from pathlib import Path
+import re
 import secrets
 import socket
 import subprocess
@@ -46,10 +47,15 @@ class Config:
     transmit: bool = False
     timeout: float = 12.0
     radio_id: int = 0
+    # Bluetooth PAN instead of the USB lead: the radio's BT address. The interface (bnep0) must be
+    # the one BlueZ reports for this radio's connected NAP link (verified 2026-12-06 on a bench Pi).
+    bt_address: str = ''
 
     def __post_init__(self):
         if self.interface and (len(self.interface) > 15 or not all(c.isalnum() or c in '_.-' for c in self.interface)):
             raise ValueError('Invalid APX USB interface name')
+        if self.bt_address and not re.fullmatch(r'(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}', self.bt_address):
+            raise ValueError('Invalid APX Bluetooth address')
         if self.local_ip:
             local = ipaddress.IPv4Address(self.local_ip)
             if local.is_multicast or local.is_unspecified or local.is_loopback or int(local) >= 0xe0000000:
@@ -100,11 +106,15 @@ class Backend:
         c = self.config
         if not c.interface or not c.local_ip or not c.gateway:
             return {'ready': False, 'reason': 'APX interface, source address and gateway are not configured'}
-        interfaces = apx_usb_probe.interface_inventory(Path('/sys'))
-        radio = next((i for i in interfaces if i['interface'] == c.interface), None)
-        if (not radio or radio['driver'] != 'rndis_host' or
-                (radio['usb'].get('vendor_id'), radio['usb'].get('product_id')) != ('0cad', '1034')):
-            return {'ready': False, 'reason': 'Selected interface is not the APX USB identity verified for this bench (0cad:1034)'}
+        if c.bt_address:
+            if not self._bluetooth_identity():
+                return {'ready': False, 'reason': 'Selected interface is not the connected Bluetooth PAN of the configured APX'}
+        else:
+            interfaces = apx_usb_probe.interface_inventory(Path('/sys'))
+            radio = next((i for i in interfaces if i['interface'] == c.interface), None)
+            if (not radio or radio['driver'] != 'rndis_host' or
+                    (radio['usb'].get('vendor_id'), radio['usb'].get('product_id')) != ('0cad', '1034')):
+                return {'ready': False, 'reason': 'Selected interface is not the APX USB identity verified for this bench (0cad:1034)'}
         try:
             def query(argv):
                 return json.loads(subprocess.check_output(argv, text=True, timeout=3, stderr=subprocess.DEVNULL))
@@ -120,9 +130,25 @@ class Backend:
             defaults = query(['ip', '-j', '-4', 'route', 'show', 'table', 'all', 'default'])
             if any(r.get('dev') == c.interface for r in defaults):
                 return {'ready': False, 'reason': 'Remove the APX default route before transmitting'}
-            return {'ready': True, 'reason': 'USB identity, source address and narrow route checks passed'}
+            kind = 'Bluetooth PAN' if c.bt_address else 'USB'
+            return {'ready': True, 'reason': f'{kind} identity, source address and narrow route checks passed'}
         except (OSError, ValueError, subprocess.SubprocessError):
             return {'ready': False, 'reason': 'Could not verify the APX USB addresses and routes'}
+
+    def _bluetooth_identity(self) -> bool:
+        """BlueZ Network1 on the radio's device object: connected, NAP role, and on our interface."""
+        path = '/org/bluez/hci0/dev_' + self.config.bt_address.upper().replace(':', '_')
+        values = {}
+        try:
+            for prop in ('Connected', 'Interface', 'UUID'):
+                out = subprocess.check_output(['busctl', '--json=short', 'get-property', 'org.bluez', path,
+                                               'org.bluez.Network1', prop], text=True, timeout=3,
+                                              stderr=subprocess.DEVNULL)
+                values[prop] = json.loads(out).get('data')
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return False
+        return (values.get('Connected') is True and values.get('Interface') == self.config.interface and
+                str(values.get('UUID', '')).lower() == '00001116-0000-1000-8000-00805f9b34fb')
 
     async def status(self) -> dict:
         route = await asyncio.to_thread(self._route)
@@ -580,12 +606,46 @@ def add_args(parser):
     parser.add_argument('--apx-port', type=int, default=47025)
     parser.add_argument('--apx-radio-id', type=int, default=0, help='operator-confirmed radio ID; required by the APX console connection')
     parser.add_argument('--apx-enable-tx', action='store_true', help='allow explicitly requested APX application data sessions')
+    parser.add_argument('--apx-bt-address', default='', help="APX over Bluetooth PAN: the radio's BT address; --apx-interface is then its bnep interface")
+    parser.add_argument('--apx-config', default=str(APX_CONFIG_FILE),
+                        help='APX settings written by apx_bt_setup.py; used when no --apx-interface is given')
+
+
+APX_CONFIG_FILE = Path('/etc/kellypage/apx.json')
+_CONFIG_KEYS = {'interface', 'local_ip', 'gateway', 'port', 'radio_id', 'bt_address', 'transmit'}
+
+
+def config_from_file(path) -> Config | None:
+    """The station's APX settings from apx_bt_setup.py, so an installed bridge needs no unit change."""
+    try:
+        data = json.loads(Path(path).read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as error:
+        print(f'[apx] ignoring {path}: {error}', flush=True)
+        return None
+    if not isinstance(data, dict) or data.keys() - _CONFIG_KEYS:
+        print(f'[apx] ignoring {path}: unexpected settings', flush=True)
+        return None
+    defaults = {}
+    try:
+        return Config(**{**defaults, **data})
+    except (TypeError, ValueError) as error:
+        print(f'[apx] ignoring {path}: {error}', flush=True)
+        return None
 
 
 def from_args(args):
+    if not getattr(args, 'apx_interface', '') and getattr(args, 'apx_config', ''):
+        config = config_from_file(args.apx_config)
+        if config is not None:
+            print(f'[apx] {"Bluetooth" if config.bt_address else "USB"} APX radio {config.radio_id} on {config.interface} '
+                  f'from {args.apx_config}', flush=True)
+            return PersistentBackend(config)
     return PersistentBackend(Config(interface=getattr(args, 'apx_interface', ''), local_ip=getattr(args, 'apx_local_ip', ''),
                           gateway=getattr(args, 'apx_gateway', ''), port=getattr(args, 'apx_port', 47025),
-                          transmit=getattr(args, 'apx_enable_tx', False), radio_id=getattr(args, 'apx_radio_id', 0)))
+                          transmit=getattr(args, 'apx_enable_tx', False), radio_id=getattr(args, 'apx_radio_id', 0),
+                          bt_address=getattr(args, 'apx_bt_address', '')))
 
 
 async def http(reader, writer, hub, method, url, headers):

@@ -2143,7 +2143,7 @@
               <label class="fld"><span>Reply window (s)</span><input id="a-reply-window" type="number" min="0" max="1800" step="10" style="width:6em"></label></div>
             <div class="small dim" data-apx-tait><b>Transparent home</b> (TM9100 shack stations): the radio stays in P25 Transparent, so the mic, PTT, channel knob and scan work as normal. Texts, status, presets, APRS and SSTV go out at once as Kelly frames, and texts sent to this radio through the P25X gateway show up here. Volume, channel and other radio commands step out to Command mode for a few seconds, then Kelly goes back. Needs the P25X dashboard (it learns the radio is listening when Kelly parks it).</div>
             <div class="small dim" data-apx-tait>CCR home: Kelly sees every text, call and status addressed to the radio straight off the air, and sends status / presets instantly; a text takes ~25 s (the radio reboots out of CCR, sends, and goes back). CCR blocks the radio's <b>own</b> mic PTT, channel changes and scanning -- use it when Kelly is the radio's only control (e.g. serial cable in the mic socket). <b>Reply window:</b> in Command home, on a radio that only shows received texts in CCR, Kelly stays in CCR this long after sending a text so the reply shows up (each text received restarts it), then reboots back to Command. 0 = off.</div>
-            <div class="seg" id="a-type"><button data-type="serial" class="on">🔌 Serial</button><button data-type="ip">🌐 IP bridge</button><button data-type="apx">APX USB data</button><button data-type="demo">🐶 Demo radio</button></div>
+            <div class="seg" id="a-type"><button data-type="serial" class="on">🔌 Serial</button><button data-type="ip">🌐 IP bridge</button><button data-type="apx">📻 APX radio</button><button data-type="demo">🐶 Demo radio</button></div>
             <div data-for="serial">
               <div class="row gap wrap">
                 <label class="fld"><span>Baud</span><select id="a-baud"><option>2400</option><option>4800</option><option>9600</option><option>14400</option><option selected>19200</option><option>28800</option><option>38400</option><option>115200</option></select></label>
@@ -2157,7 +2157,7 @@
             </div>
             <div data-for="apx" hidden>
               <label class="fld"><span>APX bridge token</span><input id="a-apx-token" type="password" autocomplete="off" spellcheck="false"></label>
-              <p class="dim small">Experimental. Open Kelly from the Pi serving the configured APX radio. Connect sends one P25 gateway handshake on the selected channel. Use the handset for voice, channel selection and native TMS.</p>
+              <p class="dim small">Experimental. A Motorola APX connected to the Kelly Pi by <b>Bluetooth</b> or USB lead. One-time setup on the Pi (radio discoverable): <code>sudo python3 /opt/kelly-page/bridge/apx_bt_setup.py --radio-id &lt;your APX ID&gt;</code>, then ask a P25X administrator to approve that radio ID. Open Kelly from that Pi. Connect sends one P25 gateway handshake on the selected channel; the first reply can take up to a minute. Use the handset for voice, channel selection and native TMS.</p>
               <p class="dim small" id="a-apx-families" aria-live="polite"></p>
             </div>
             <div data-for="demo" hidden><p class="dim small">A simulated TP9400 with five radios doing calls, texts, status and GPS. Every page works.</p></div>
