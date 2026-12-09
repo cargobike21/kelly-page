@@ -53,6 +53,7 @@
     '3': 'NA Signalling Conventional', '31': 'NA Sig. Conv. Portable', '314': 'Tait Orca 5011', '316': 'Tait Orca 5021',
     '4': 'Dual Mode Radio', '41': 'Dual Mode Portable', '42': 'Dual Mode Mobile', '421': 'TM8200',
     '5': 'P25 Digital', '51': 'P25 Digital Mobile', '511': 'TM9100', '52': 'P25 Digital Portable', '521': 'TP9100',
+    '529': 'DM-32UV',   // not a Tait code: the Baofeng DM-32UV's P25X serial interface (P25X DM-32UV spec, section 11)
     '53': 'P25 Mobile Phase 2', '531': 'TM9400', '532': 'TM9480 (P25/MPT)', '54': 'P25 Portable Phase 2',
     '541': 'TP9400', '542': 'TP9480 (P25/MPT)', '6': 'DMR Digital', '61': 'DMR Digital Mobile', '611': 'TM9300',
     '62': 'DMR Digital Portable', '621': 'TP9300',

@@ -153,7 +153,7 @@
     <h2>What you need</h2>
     <ul>
       <li><strong>A Windows PC</strong> (Windows 7 or later) with <strong>Google Chrome</strong> or <strong>Microsoft Edge</strong> (version 109 or later; 109 is the newest on Windows 7). Other browsers can't open a serial port.</li>
-      <li><strong>A Tait radio programmed for Kelly</strong>: a TM9100 mobile (the usual shack radio), or a TM9400 / TP9400. See <a href="#radio">Setting up the radio</a>.</li>
+      <li><strong>A Tait radio programmed for Kelly</strong>: a TM9100 mobile (the usual shack radio), or a TM9400 / TP9400. See <a href="#radio">Setting up the radio</a>. A <strong>Baofeng DM-32UV</strong> with the P25X firmware also works (experimental): see <a href="#dm32uv">Baofeng DM-32UV</a>.</li>
       <li><strong>A data lead</strong> from the radio's data port to a USB port on the PC (a USB-serial lead, which shows up in Windows as a <code>COM</code> port).</li>
       <li><strong>Optional: Python 3.8 or later</strong> (3.8 is the newest on Windows 7), only if you use the IP bridge (<code>start-kelly.bat</code>) instead of opening Kelly directly.</li>
       <li><strong>Optional: internet</strong>, for the map pictures and callsign look-ups. Everything to do with the radio works without it.</li>
@@ -214,6 +214,12 @@
       <ul><li>CAI Type: <strong>Unconfirmed</strong></li><li>SAP: <strong>00</strong></li><li>Destination Address: <strong>5059999</strong></li><li>P25 CAI Lead-In Delay: <strong>30</strong></li></ul>
     </div>
     <div class="note warn"><b>Use the right lead</b><p>A Tait radio's data port and its programming port can be the same socket. Close the programming application before starting Kelly; only one program can use a COM port at a time.</p></div>
+    <h3 id="dm32uv">Baofeng DM-32UV (experimental)</h3>
+    <p>A DM-32UV with the P25X firmware needs no settings in Kelly: plug a USB-C cable from the radio into the PC, then <strong>Admin › Connection › Serial › Connect</strong> and pick the radio's port. Kelly shows it as <strong>Baofeng DM-32UV</strong>.</p>
+    <ul><li>Texts, status, preset messages, call alerts and GPS work, both ways. A text you send shows ✓✓ when the other radio confirms it.</li>
+      <li>Weather, files, pictures and the other P25X data services work: Kelly switches the radio to P25 Transparent for a few seconds to send.</li>
+      <li>The DM-32UV has no CCR mode, so Kelly keeps it in <strong>Command</strong> home mode. Tait-only controls (PA, forward power, Tait programming) are hidden.</li>
+      <li>Support is new and not yet tested on a real radio. Want to look first? Open <code>index.html?demo=dm32uv</code> for a pretend DM-32UV.</li></ul>
   </section>
 
   <section id="first">
@@ -554,7 +560,7 @@
 
   </main>
 
-  <footer>Kelly Page 0.4.37 · works until 30 April 2027 · for Tait TM9100, TM9400 and TP9400 radios on the P25X network</footer>
+  <footer>Kelly Page 0.4.37 · works until 30 April 2027 · for Tait TM9100, TM9400 and TP9400 radios (and, experimentally, the Baofeng DM-32UV) on the P25X network</footer>
 </div>
 </body>
 </html>

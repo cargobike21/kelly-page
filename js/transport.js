@@ -4,7 +4,7 @@
  *   SerialTransport  Chrome/Edge Web Serial straight to the radio's COM port
  *   SocketTransport  WebSocket to bridge/kelly_bridge.py (serial-over-IP, TCP)
  *   ApxTransport     experimental same-origin APX application data bridge
- *   DemoTransport    a simulated Tait TP9400 that speaks real CCDI frames
+ *   DemoTransport    a simulated Tait TP9400 (or, with {radio:'dm32uv'}, a Baofeng DM-32UV) that speaks real CCDI frames
  */
 (function (root) {
   'use strict';
@@ -296,10 +296,11 @@
 
   class DemoTransport extends Base {
     constructor(opts = {}) {
-      super(); this.opts = opts; this.timers = []; this.mode = 'command';
+      super(); this.opts = opts; this.timers = []; this.mode = 'command'; this.esc = '+';
+      this.dm32 = opts.radio === 'dm32uv';   // the P25X DM-32UV serial interface (spec section 11): no CCR, RING texts, receipts
       this.st = { zone: 1, channel: 12, volume: 12, rssi: -95, tx: false, ccr: false, units: DEMO_UNITS.map(u => Object.assign({ hdg: Math.random() * 360 }, u)) };
     }
-    get label() { return 'Demo radio (simulated TP9400)'; }
+    get label() { return this.dm32 ? 'Demo radio (simulated Baofeng DM-32UV)' : 'Demo radio (simulated TP9400)'; }
     async open() {
       this.connected = true; this.onState('open', this.label);
       this.emit('.');
@@ -315,11 +316,12 @@
 
     async write(str) {
       for (const line of str.split('\r').filter(Boolean)) {
-        if (this.mode === 'transparent') { if (/\+\+\+/.test(line)) { this.mode = 'command'; this.emit('.', 2100); } continue; }
+        if (this.mode === 'transparent') { if (/\+\+\+/.test(line) || line.includes(this.esc.repeat(3))) { this.mode = 'command'; this.emit('.', 2100); } continue; }
         const f = C.splitFrame(line);
         if (!f) continue;
         if (!f.checksumOk) { this.emit('.' + C.frame(this.st.ccr ? '-' : 'e', this.st.ccr ? '02' + f.ident : '002') + (this.st.ccr ? '' : '.'), 30); continue; }
         if (this.st.ccr) { this.ccr(f); continue; }
+        if (this.dm32) { this.handleDm32(f.ident, f.params); continue; }
         this.emit('.', 15);
         this.handle(f.ident, f.params);
       }
@@ -380,6 +382,63 @@
           break;
         case 't': this.mode = 'transparent'; break;
         default: break;
+      }
+    }
+    // The DM-32UV (P25X spec section 11 / Appendix B): Tait-only commands answer ERROR 001, reply frames come
+    // before the prompt, a text is answered PROGRESS 37 then a receipt (1D1), services with the other side's ACK RING.
+    handleDm32(id, p) {
+      const st = this.st, err = n => this.emit(C.frame('e', '0' + n) + '.', 30), ok = () => this.emit('.', 15);
+      const taitOnly = (id === 'f' && (p === '00' || /^A[0-2]$/.test(p))) || id === 'w' ||
+        (id === 'q' && (p === '1' || p[0] === '2' || ['5047', '5318', '5319'].includes(p)));
+      if (taitOnly) return err('01');
+      switch (id) {
+        case 'q':
+          if (p === '' || p === '0') this.say('m', '529' + '03.06');
+          else if (p === '3') { this.say('v', '00DM-32UV', 40); this.say('v', '01P25X-1.0.0', 80); this.say('v', '022026-12-08', 120); }
+          else if (p === '4') this.say('n', 'DM32A1B2C3D4');
+          else if (p === '5063' || p === '5064') this.say('j', p.slice(1) + Math.round(st.rssi * 10));
+          else if (p === '6') this.sayLocation(DEMO_UNITS[0].id, DEMO_UNITS[0], 0);
+          else return err('01');
+          return;
+        case 'f':
+          if (p === '052') this.chan();
+          else if (p === '91') { st.tx = true; this.say('p', '07', 80); }
+          else if (p === '90') { st.tx = false; this.say('p', '08', 80); }
+          else if (p === '20') this.say('p', '03');
+          else if (p === '22') this.say('p', '04');
+          else if (p.startsWith('02')) { const v = +p.slice(2); if (!(v >= 0 && v <= 25)) return err('03'); st.volume = v; }
+          else if (p.startsWith('3')) {
+            const key = p.slice(1, 3);
+            if (key === '03' || key === '04') { st.channel = Math.max(1, st.channel + (key === '03' ? 1 : -1)); this.chan(); }
+          } else if (p.startsWith('D0') || p.startsWith('D2')) { if (p !== 'D00' && p !== 'D20') return err('03'); }
+          ok(); return;
+        case 'g': {
+          const q = p.endsWith('f') ? p.slice(0, -1) : p;
+          if (!/^(\d{4}|\d{6})$/.test(q)) return err('03');
+          if (q.length === 6) { st.zone = +q.slice(0, 2); st.channel = +q.slice(2); } else st.channel = +q;
+          ok(); this.chan(); return;
+        }
+        case 'd':
+          if (p.startsWith('21-')) {
+            if (!/^\d+$/.test(p.split('-')[1] || '')) return err('03');
+            ok(); this.say('p', '37', 120); this.say('p', '1D1', 1500 + Math.random() * 1000);   // queued, then delivered
+            return;
+          }
+          if (p.startsWith('6')) {
+            const [type, target] = p.slice(1).split(',');
+            if (!/^\d+$/.test(target || '')) return err('03');
+            ok();
+            if (['1', '2', '6', '8'].includes(type)) this.say('r', '4700AFF' + this.hexId(+target), 1500 + Math.random() * 1000);
+            if (type === '7') this.say('r', '47008' + '0' + (1 + Math.floor(Math.random() * 6)) + this.hexId(+target), 1800);
+            return;
+          }
+          ok(); return;   // d20- (save part), d4 / d5 call set-up, d69 alarm
+        case 'l':
+          ok();
+          if (p[0] === '2') { const u = st.units.find(x => x.id === +p.slice(2)) || st.units[1]; this.sayLocation(u.id, u, 0, 1500); }
+          return;
+        case 't': this.esc = p[0] || '+'; ok(); this.mode = 'transparent'; return;
+        default: ok();
       }
     }
     chan() {

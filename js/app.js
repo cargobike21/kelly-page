@@ -58,8 +58,20 @@
       unsupported: () => [C.cmd.opTime(0, 1), C.cmd.opTime(1, 1), C.cmd.opTime(2, 1), C.cmd.opTime(0, 0), C.cmd.nacMsgs(true),
         ...['0', '1', '2', '3', '4', '9'].map(C.cmd.txPower)],
       notes: 'Measured (CCDI 03.06): forward/reverse power, raw RSSI, diagnostics (w: frequencies, RSSI stream), Monitor, go-to-channel and CCDI PTT all work. No operating-time query, no Tx power change (f07 unsupported), no SEND_SDM. CCDI text and P25 services are refused, so Kelly sends texts and APRS positions in P25 Transparent mode (to the P25X Reflector) and, in CCR mode, P25 services as TSBKs and a live P25 monitor (calls, texts, status off the air).' },
+    // Baofeng DM-32UV with the P25X firmware: a CCDI subset on its USB-C port (P25X DM-32UV data interface spec,
+    // section 11). Texts (d21) and services (d6x) work in Command mode and arrive as RINGs, so Command is home and
+    // there is no CCR (ccr:false). Kelly frames go out in P25 Transparent (t02zH), as on a TM9100. A text's
+    // delivery receipt comes back as PROGRESS 1D (receipt:true). Optional commands answered ERROR 001 are learnt.
+    DM32UV: { name: 'Baofeng DM-32UV', kind: 'portable', port: 'USB-C (USB serial)', verified: false, experimental: true,
+      caps: { pa: false, extspk: false, fwdpower: false, optime: false, diag: false, extmsg: true, kellyData: true, ccr: false, receipt: true, taitprog: false },
+      unsupported: () => [C.cmd.cctm('047'), C.cmd.cctm('318'), C.cmd.cctm('319'), C.cmd.getSdm(), C.cmd.opTime(0, 1), C.cmd.opTime(1, 1), C.cmd.opTime(2, 1), C.cmd.opTime(0, 0), C.cmd.enterCCR()],
+      notes: 'Experimental: follows the P25X DM-32UV serial interface spec; not yet tested on a real radio. Texts, status, presets, call alerts and GPS work in Command mode (no CCR mode on this radio); Kelly data (weather, files, pictures) goes in P25 Transparent. No PA temperature, forward/reverse power, diagnostics or Tait programming.' },
   };
-  const detectedProfile = model => { const m = /T([MP])9[14]\d\d/.exec(model || ''); return m ? `T${m[1]}9${m[0][3]}00` : null; };
+  // MODEL 529 (ccdi.js names it DM-32UV), or version record 00 = DM-32UV; else a Tait model number.
+  const isDm32 = (model, v00) => /DM-?32UV/i.test(model || '') || /^DM-?32UV/i.test(v00 || '');
+  const detectedProfile = (model, v00) => { if (isDm32(model, v00)) return 'DM32UV'; const m = /T([MP])9[14]\d\d/.exec(model || ''); return m ? `T${m[1]}9${m[0][3]}00` : null; };
+  // What to call the connected radio on screen: "Baofeng DM-32UV" / "Tait TM9100".
+  const radioDisplayName = model => isDm32(model) ? 'Baofeng DM-32UV' : model ? `Tait ${model}` : '';
 
   // ------------------------------------------------------------- settings
   const DEFAULT_SETTINGS = {
@@ -683,6 +695,8 @@
   // ?demo). Only a user's own Connect sets settings.radioResume -- see resumeRadio for why.
   let radioConnErr = '';
   let apxConnecting = false;
+  // Which radio the demo pretends to be: ?demo=dm32uv, else Admin › Demo radio ('' = Tait TP9400).
+  const demoRadio = () => { const q = new URLSearchParams(location.search).get('demo'); return q === 'dm32uv' ? 'dm32uv' : q === 'tait' ? '' : settings.demoRadio || ''; };
   async function connect(type, src = 'user') {
     if (KellyLicense.expired()) { showExpired(); return; }
     if (type === 'apx' && src !== 'user') return;
@@ -706,7 +720,7 @@
       }
       tr = new T.ApxTransport($('#a-apx-token').value, { smallResults: true });
       tr.onFrame = (family, bytes, context) => onApxFrame(tr, family, bytes, context);
-    } else tr = new T.DemoTransport();
+    } else tr = new T.DemoTransport({ radio: demoRadio() });
     tr.onData = onRx;
     tr.onState = (s, detail) => {
       if (s === 'closed' && KEEPER) keeperPost(true);   // stood down for a person: hand them the latest
@@ -774,6 +788,7 @@
     if (radioRc.try) { addEvent('network', `Radio reconnected after ${radioRc.try} tr${radioRc.try === 1 ? 'y' : 'ies'}`); toast('🔌', 'Radio reconnected', '', 'good'); }
     radioRc.try = 0;
     Object.assign(state.conn, { type, connected: true, mode: 'unknown', label: tr.label });
+    state.unsupported.clear();   // learnt per radio: the next one (a DM-32UV after a TM9100) may answer differently
     KellyEnt.setDemo(type === 'demo');                 // the demo radio is fully featured: nothing it sends leaves the page
     // remember the path that worked, for resumeRadio next time (not the demo, not the Pi's keeper)
     if (type !== 'demo' && !/[?&]keeper\b/.test(location.search)) {
@@ -860,7 +875,7 @@
 
   async function identify({ autoEscape = true } = {}) {
     if (apxLink()) return false;
-    setSplashMsg('Sniffing for a Tait radio…');
+    setSplashMsg('Sniffing for the radio…');
     // Transparent home: the radio is probably still parked from last time, and anything written to it
     // there goes out over the air -- so escape first (zzz), then CR (clears the escape in Command mode).
     if (settings.home === 'transparent' && autoEscape) {
@@ -906,13 +921,29 @@
     }
     if (!res.ok || !res.replies.length) { diagnose(); return false; }
     state.conn.mode = 'command'; $('#mode-warning').hidden = true;
+    applyProfile();   // now, not on the next redraw: runInit and polling skip what this model refuses
+    // No CCR on this radio (DM-32UV): its texts and services arrive in Command mode, so Command is home.
+    if (settings.home !== 'ccr' && settings.homeBeforeNoCcr === 'ccr' && ccrAvailable()) {
+      // Back on a radio with CCR (a Tait after a DM-32UV): the user's own CCR home comes back.
+      settings.home = 'ccr'; delete settings.homeBeforeNoCcr; $('#a-home').value = 'ccr'; saveSoon('settings');
+      addEvent('network', 'Home mode back to CCR for this radio');
+    }
+    if (settings.home === 'ccr' && !ccrAvailable()) {
+      settings.homeBeforeNoCcr = 'ccr';   // restored when a CCR radio connects again
+      settings.home = 'command'; $('#a-home').value = 'command'; saveSoon('settings');
+      addEvent('network', `${radioDisplayName(state.radio.model)} has no CCR mode -- Home mode set to Command`);
+      toast('🏠', 'Home mode is now Command', 'This radio sends texts and status to Kelly in Command mode, so CCR isn\'t needed');
+    }
     await runInit();
     await send(C.cmd.serial(), { expect: 'n', label: 'Serial number', quiet: true });
     await send(C.cmd.versions(), { expect: 'v', multi: true, label: 'Versions', quiet: true });
     await send(C.cmd.reportChannel(), { expect: 'p', label: 'Read channel', quiet: true });
+    applyProfile();   // the version records can confirm the model (record 00 = DM-32UV)
     pollOnce(true);
     if (state.radio.model) { settings.lastModel = state.radio.model; settings.lastSerial = state.radio.serial; saveSoon('settings'); }
-    wakeBar(false); toast('🐶', `Connected to ${state.radio.model || 'radio'}`, state.radio.serial ? `Serial ${state.radio.serial}` : state.conn.label, 'good');
+    const exp = (activeProfile().p || {}).experimental;
+    wakeBar(false); toast('🐶', `Connected to ${radioDisplayName(state.radio.model) || 'radio'}`,
+      (state.radio.serial ? `Serial ${state.radio.serial}` : state.conn.label) + (exp ? ' · experimental support' : ''), 'good');
     if (settings.home === 'ccr' && !kellyBusy) setTimeout(() => { if (state.conn.mode === 'command') enterCcr(); }, 600);
     if (settings.home === 'transparent' && !kellyBusy) setTimeout(() => { if (state.conn.mode === 'command') enterTransparentHome(); }, 600);
     beep('ok');
@@ -1077,7 +1108,12 @@
       case '23': flashKey(ev.key); if (ev.key === '00') { r.tx = ev.action === 'down'; dirty('top', 'radio'); } break;
       case '36': markExt('failed'); addEvent('data', 'External message NOT sent'); break;
       case '37': markExt('accepted'); break;
-      case '1C': case '1D': addEvent('service', ev.summary); break;
+      case '1D':
+        // DM-32UV: the delivery receipt for the last CCDI text (1 delivered, 0 not). Tait: just logged.
+        if (radioCaps().receipt) { markReceipt(ev.ack); addEvent('data', ev.ack ? 'Text delivered (receipt received)' : 'Text not delivered (no receipt)'); }
+        else addEvent('service', ev.summary);
+        break;
+      case '1C': addEvent('service', ev.summary); break;
       case '25': addEvent('service', 'Duress ACK received'); toast('🆘', 'Duress ACK received'); break;
       case '26': addEvent('network', ev.summary); break;
       case '27': addEvent('network', 'Repeater status changed'); break;
@@ -3410,6 +3446,10 @@
   // On entering CCR: learn our own ID (UZF) and switch the P25 monitor on (UZC1 -- 1 is ON,
   // the manual has it backwards), so calls, texts and status come straight off the air.
   async function enterCcr() {
+    if (!ccrAvailable()) {   // DM-32UV: no CCR mode, and nothing needs it -- texts and status already arrive in Command mode
+      toast('📻', `${radioDisplayName(state.radio.model) || 'This radio'} has no CCR mode`, 'Texts, calls and status still show here in Command mode');
+      return { ok: false, error: 'no CCR on this radio', replies: [] };
+    }
     stopPolling(); ccrTestMode = false;
     const r = await send(C.cmd.enterCCR(), { label: 'Enter CCR', expect: 'M', timeout: 3000, duringHold: true });
     if (r.ok && state.conn.mode !== 'ccr') {
@@ -3877,6 +3917,13 @@
       if (st === 'failed' && !queue.cur) toast('⚠️', 'Message not sent', 'The radio rejected the data message (PROGRESS 36)', 'bad');
     }
   }
+  // A radio that reports delivery receipts (DM-32UV PROGRESS 1D): the last CCDI text was delivered, or wasn't.
+  function markReceipt(delivered) {
+    const m = state.lastOutExt;
+    if (!m || !['sending', 'sent', 'accepted'].includes(m.state)) return;
+    m.state = delivered ? 'acked' : 'failed'; saveSoon('messages'); dirty('messages');
+    if (!delivered) toast('📭', 'Text not delivered', `${unitLabel(m.peer)} didn't confirm it -- they may be off air. Try again in a little while.`, 'bad');
+  }
   function markAck(from) {
     for (let i = state.messages.length - 1; i >= 0; i--) {
       const m = state.messages[i];
@@ -4076,7 +4123,7 @@
     const idleDetail = apxIdle ? 'APX data will renew when you next send a request' : '';
     mc.title = parked ? 'Parked in P25 Transparent: the mic, PTT and channel knob are yours; Kelly sends and receives Kelly frames' : idleDetail;
     mc.className = 'chip ' + ({ command: 'cmd', transparent: 'trans', ccr: 'ccr', apx: 'cmd' }[c.mode] || '');
-    $('#top-model').textContent = r.model || (c.connected ? 'Tait radio' : '—');
+    $('#top-model').textContent = (isDm32(r.model) ? 'DM-32UV' : r.model) || (c.connected ? 'Radio' : '—');
     $('#top-serial').textContent = r.serial ? `S/N ${r.serial}` : '';
     $('#top-chan').textContent = r.channel != null ? `${r.zone != null ? r.zone + '·' : ''}${r.channel}` : '—';
     $('#top-tg').textContent = r.tg != null ? r.tg : '—';
@@ -4119,7 +4166,7 @@
     const f = r.rssi != null ? rssiFrac(r.rssi) : 0;
     $('#smeter-needle').style.transform = `rotate(${-90 + f * 180}deg)`;
     $('#smeter-arc').setAttribute('stroke-dashoffset', 283 * (1 - f));
-    $('#d-model').textContent = apxLink() ? (c.connected ? 'Motorola APX' : 'APX disconnected') : (r.model ? `Tait ${r.model}` : (c.connected ? 'Tait radio' : 'No radio connected'));
+    $('#d-model').textContent = apxLink() ? (c.connected ? 'Motorola APX' : 'APX disconnected') : (r.model ? radioDisplayName(r.model) + ((activeProfile().p || {}).experimental ? ' · experimental' : '') : (c.connected ? 'Radio' : 'No radio connected'));
     $('#d-serial').textContent = r.serial ? `Serial ${r.serial}${r.ccdi ? ` · CCDI ${r.ccdi}` : ''}` : (c.connected ? c.label : 'Connect over serial, IP or try the demo radio');
     $('#h-temp').textContent = r.paTemp != null ? `${r.paTemp} °C` : (r.paMv != null ? `${r.paMv} mV` : '—');
     $('#h-fwd').textContent = r.fwd != null ? `${r.fwd} mV` : unsupported(C.cmd.cctm('318')) ? 'n/a' : '—';
@@ -5624,16 +5671,19 @@
   }
 
   function activeProfile() {
-    const det = detectedProfile(state.radio.model);
+    const det = detectedProfile(state.radio.model, (state.radio.versions || {})['00']);
     const key = settings.model !== 'auto' ? settings.model : det;
     return { key, det, p: PROFILES[key] || null };
   }
+  // CCR (Tait's computer-controlled mode) exists on Tait radios only -- not on the DM-32UV.
+  const ccrAvailable = () => radioCaps().ccr !== false;
   function applyProfile() {
     const { key, det, p } = activeProfile();
     $$('[data-cap]').forEach(el => el.classList.toggle('cap-off', !!p && p.caps[el.dataset.cap] === false));
     if (p) p.unsupported().forEach(w => state.unsupported.add(w.slice(0, -3)));
+    const ccrOpt = $('#a-home option[value="ccr"]'); if (ccrOpt) ccrOpt.disabled = !!p && p.caps.ccr === false;
     const tag = $('#a-model-tag');
-    tag.textContent = p ? `${p.name}${p.verified ? ' · tested' : ' · untested'}` : (state.radio.model ? `${state.radio.model} · no profile` : 'not detected');
+    tag.textContent = p ? `${p.name}${p.experimental ? ' · experimental' : p.verified ? ' · tested' : ' · untested'}` : (state.radio.model ? `${state.radio.model} · no profile` : 'not detected');
     tag.className = 'tag ' + (p && p.verified ? 'ok' : p ? 'warn' : '');
     let note = p ? `${p.notes} CCDI port: ${p.port}.` : 'Connect a radio to auto-detect, or pick the model.';
     if (settings.model !== 'auto' && det && det !== settings.model) note = `⚠ You picked ${settings.model} but the radio says it is a ${det}. ` + note;
@@ -6543,6 +6593,8 @@
     $('#q-text').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); quickText(); } });
     $('#q-aprs').onclick = () => aprsBeacon(true);
     $('#q-pic').addEventListener('click', () => { $('#sv-dest').value = $('#q-dest').value.trim(); });   // the SSTV page sends to the same To
+    $('#a-demo-radio').value = demoRadio();
+    $('#a-demo-radio').onchange = () => { settings.demoRadio = $('#a-demo-radio').value; saveSoon('settings'); };
     $('#a-model-sel').value = settings.model || 'auto';
     $('#a-model-sel').onchange = () => { settings.model = $('#a-model-sel').value; saveSoon('settings'); state.unsupported.clear(); applyProfile(); dirty('all'); };
     $('#a-baud').value = String(settings.baud); $('#a-flow').value = settings.flow; $('#a-url').value = settings.url;
@@ -6854,6 +6906,10 @@
 
   // Home mode = where Kelly keeps the radio between jobs: 'command', 'ccr' or 'transparent'.
   async function setHome(home) {
+    if (home === 'ccr' && state.conn.connected && !ccrAvailable()) {   // DM-32UV: Command home does the same job
+      toast('🏠', 'Command home it is', 'This radio has no CCR mode; texts, calls and status still show in Command mode');
+      home = 'command';
+    }
     const was = settings.home;
     settings.home = home; $('#a-home').value = home; saveSoon('settings'); replyUntil = 0; clearTimeout(replyTimer); clearTimeout(returnTimer);
     if (settings.persona === 'console' && home !== 'transparent') settings.consoleHome = home;

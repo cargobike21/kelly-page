@@ -2017,7 +2017,7 @@
       <section class="page" id="page-developer">
         <div class="tabs" data-tabs="dev">
           <button data-tab="console" class="on">Console</button><button data-tab="builder">Command builder</button>
-          <button data-tab="decoders">Decoders</button><button data-tab="ccr">CCR mode</button><button data-tab="json">JSON / API</button>
+          <button data-tab="decoders">Decoders</button><button data-tab="ccr" data-cap="ccr">CCR mode</button><button data-tab="json">JSON / API</button>
         </div>
         <div class="tab on" data-tabpane="dev:console">
           <div class="card">
@@ -2132,6 +2132,7 @@
                 <option value="TM9400">Tait TM9400 mobile</option>
                 <option value="TP9100">Tait TP9100 portable</option>
                 <option value="TM9100">Tait TM9100 mobile</option>
+                <option value="DM32UV">Baofeng DM-32UV (experimental)</option>
               </select></label>
               <span class="tag" id="a-model-tag">—</span>
             </div>
@@ -2160,7 +2161,8 @@
               <p class="dim small">Experimental. A Motorola APX connected to the Kelly Pi by <b>Bluetooth</b> or USB lead. One-time setup on the Pi (radio discoverable): <code>sudo python3 /opt/kelly-page/bridge/apx_bt_setup.py --radio-id &lt;your APX ID&gt;</code>, then ask a P25X administrator to approve that radio ID. Open Kelly from that Pi. Connect sends one P25 gateway handshake on the selected channel; the first reply can take up to a minute. Use the handset for voice, channel selection and native TMS.</p>
               <p class="dim small" id="a-apx-families" aria-live="polite"></p>
             </div>
-            <div data-for="demo" hidden><p class="dim small">A simulated TP9400 with five radios doing calls, texts, status and GPS. Every page works.</p></div>
+            <div data-for="demo" hidden><p class="dim small">A simulated radio with five radios around it doing calls, texts, status and GPS. Every page works.</p>
+              <label class="fld"><span>Demo radio</span><select id="a-demo-radio"><option value="">Tait TP9400</option><option value="dm32uv">Baofeng DM-32UV (experimental)</option></select></label></div>
             <div class="row gap"><button class="btn primary big" id="a-connect">Connect</button><button class="btn ghost" id="a-disconnect">Disconnect</button><button class="btn ghost" id="a-identify" data-apx-tait>Re-identify radio</button></div>
             <div class="diag" id="a-diag" hidden></div>
             <div id="cqr-mount"></div>   <!-- js/connectqr.js: 📱 Connect a phone / 📷 Scan a Kelly QR -->

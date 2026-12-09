@@ -230,6 +230,63 @@ eq('bulletin frame', `${bf.type}|${bf.dst}|${bf.id}|${bf.urgent}|${bf.expiresMin
 // --- Receiver busy / not busy, as the TM9100 sent them (Kelly's channel-busy check, 2026-10-10)
 eq('progress busy/idle checksums', [C.splitFrame('p0205C9').checksumOk, C.splitFrame('p0206C8').checksumOk, C.splitFrame('p0205C8').checksumOk].join(), 'true,true,false');
 
+// --- Baofeng DM-32UV: the P25X DM-32UV data interface spec, Appendix B (serial port examples), byte for byte
+// Kelly -> radio: what Kelly's builders must produce. (ID 5050123 = the DM-32UV, 5050456 = a second radio.)
+const B_TX = [
+  ['B.1/B.2.1 model', C.cmd.model(), 'q010FE'], ['B.2.2 serial', C.cmd.serial(), 'q014FA'], ['B.2.3 versions', C.cmd.versions(), 'q013FB'],
+  ['B.2.4 progress on', C.cmd.progressMsgs(true), 'f03041A2'], ['B.2.4 chan progress on', C.cmd.channelProgress(true), 'f03051A1'],
+  ['B.2.4 ring on', C.cmd.selcallRing(true), 'f03031A3'], ['B.2.4 data on', C.cmd.sdmOutput(true), 'f03101A5'],
+  ['B.2.4 nac on', C.cmd.nacMsgs(true), 'f030459E'], ['B.2.4 keys on', C.cmd.keypressMsgs(true), 'f03042A1'],
+  ['B.3.1 report channel', C.cmd.reportChannel(), 'f03052A0'], ['B.3.2 go to Z1 CH3', C.cmd.goToChannel(3, 1), 'g060100030F'],
+  ['B.3.3 rssi', C.cmd.cctm('063'), 'q0450635D'], ['B.3.5 ptt on', C.cmd.tx(true), 'f0291CE'], ['B.3.5 ptt off', C.cmd.tx(false), 'f0290CF'],
+  ['B.3.6 volume control', C.cmd.volumeControl(true), 'f03011A5'], ['B.3.6 volume 12', C.cmd.volume(12), 'f04021271'],
+  ['B.4.1 text PING', C.externalMessage(5059999, 'PING')[0], 'd1321-5059999-50494E4747'],
+  ['B.5.1 status 7', C.cmd.service(8, 5059999, 7), 'd0C68,5059999,7AE'], ['B.5.2 preset 3', C.cmd.service(6, 5059999, 3), 'd0C66,5059999,3B4'],
+  ['B.5.3 call alert', C.cmd.service(1, 5050456), 'd0A61,50504562F'], ['B.5.4 radio check', C.cmd.service(2, 5050456), 'd0A62,50504562E'],
+  ['B.5.5 status query', C.cmd.service(7, 5050456), 'd0A67,505045629'], ['B.6.1 own gps', C.cmd.gps(), 'q016F8'],
+  ['B.6.3 send position', C.cmd.sendPosition(5059999), 'l090050599994D'], ['B.7.1 transparent', C.cmd.transparent('z', 'H'), 't02zH68'],
+  ['B.8.1 fwd power', C.cmd.cctm('318'), 'q0453185A'],
+];
+B_TX.forEach(([n, got, want]) => eq('dm32 tx ' + n, got, want));
+const long100 = C.externalMessage(5059999, 'x'.repeat(100));
+eq('dm32 tx B.4.2 long text', long100.map(w => w.replace(/\r$/, '')).join(' | '),
+  'dAF20-' + '78'.repeat(86) + '3C | d2721-5059999-' + '78'.repeat(14) + 'E6');
+// radio -> Kelly: every Appendix B radio frame decodes, valid, as the right message.
+const dm = (name, line, want) => { const e = d(line); eq('dm32 rx ' + name, Object.keys(want).map(k => e[k]).join('|') + '|' + e.valid, Object.values(want).join('|') + '|true'); return e; };
+dm('B.2.1 model', 'm0852903.0694', { type: 'model', model: 'DM-32UV', version: '03.06' });
+dm('B.2.2 serial', 'n0CDM32A1B2C3D455', { type: 'serial', serial: 'DM32A1B2C3D4' });
+dm('B.2.3 v00', 'v0900DM-32UVF3', { type: 'version', record: '00', value: 'DM-32UV' });
+dm('B.2.3 v01', 'v0C01P25X-1.0.08D', { type: 'version', record: '01', value: 'P25X-1.0.0' });
+dm('B.2.3 v02', 'v0C022026-12-08C6', { type: 'version', record: '02', value: '2026-12-08' });
+dm('B.3.1 channel', 'p0921001001270', { type: 'progress', ptype: '21', zone: 1, channel: 12 });
+dm('B.3.1 name', 'p0F311P25X Ipswich7F', { ptype: '31', chanName: 'P25X Ipswich' });
+dm('B.3.2 name', 'p0E311SpringbrookF6', { ptype: '31', chanName: 'Springbrook' });
+dm('B.3.3 rssi', 'j07063-955C6', { type: 'cctm', cctm: '063', value: -95.5 });
+dm('B.3.4 busy', 'p0205C9', { ptype: '05' });
+dm('B.3.4 group call', 'r0D40010FF4D105853', { type: 'ring', t1: '0', caller: 5050456 });
+dm('B.3.4 not busy', 'p0206C8', { ptype: '06' });
+dm('B.3.5 ptt', 'p0207C7', { ptype: '07' }); dm('B.3.5 ptt off', 'p0208C6', { ptype: '08' });
+dm('B.4.1 accepted', 'p0237C4', { ptype: '37' });
+dm('B.4.1 receipt', 'p031D187', { ptype: '1D', ack: true });
+dm('B.4.3 text', 'r4747040FF5050123-5059999-504F4E472076696120564B345242582061742031343A303574', { external: true, dest: 5050123, caller: 5059999, text: 'PONG via VK4RBX at 14:05' });
+const p1 = dm('B.4.4 part 1', 'rFE47040FF5050123-5059999-57454220703235782E6170702F726164696F2D747970657320616E64207468652072657374206F662061206C6F6E67206D6573736167652074686174206E656564732074776F207061727473212057454220703235782E6170702F726164696F2D747970657320616E64207468652072657374~AE', { external: true, fragmented: true });
+const p2 = dm('B.4.4 part 2', 'r51~206F662061206C6F6E67206D6573736167652074686174206E656564732074776F20706172747321E2', { continuation: true });
+eq('dm32 rx B.4.4 joined', C.hexToText(p1.data + p2.data), 'WEB p25x.app/radio-types and the rest of a long message that needs two parts! WEB p25x.app/radio-types and the rest of a long message that needs two parts!');
+dm('B.5.1 ack', 'r0D4700AFF4D359F23', { t1: '7', t4: 'A', caller: 5059999 });
+dm('B.5.3 ack', 'r0D4700AFF4D10583C', { t4: 'A', caller: 5050456 });
+dm('B.5.5 status 4', 'r0D47008044D10586D', { t4: '8', statusValue: 4, caller: 5050456 });
+dm('B.5.6 status 7', 'r0D47008074D359F51', { t4: '8', statusValue: 7 });
+dm('B.5.6 preset 5', 'r0D47006054D359F55', { t4: '6', statusValue: 5 });
+dm('B.5.6 call alert', 'r0D47001FF4D10584C', { t4: '1', caller: 5050456 });
+dm('B.5.6 query', 'r0D47007FF4D359F2D', { t4: '7' }); dm('B.5.6 radio check', 'r0D47002FF4D359F32', { t4: '2' });
+const g1 = dm('B.6.1 own fix', 'l450050501230$GPRMC,043015,A,2737.0010,S,15245.6020,E,12.5,90.0,081226,,3B', { type: 'location', id: 5050123 });
+eq('dm32 rx B.6.1 lat/lon', `${g1.fix.lat.toFixed(4)},${g1.fix.lon.toFixed(4)}`, '-27.6167,152.7600');
+const g2 = dm('B.6.2 beacon', 'l430050504560$GPRMC,043102,A,2727.2560,S,15303.4090,E,0.0,0.0,081226,,9D', { type: 'location', id: 5050456 });
+eq('dm32 rx B.6.2 lat/lon', `${g2.fix.lat.toFixed(4)},${g2.fix.lon.toFixed(4)}`, '-27.4543,153.0568');
+dm('B.8.1 error 001', 'e03001A7', { type: 'error', unsupported: true });
+// B.7.1: the Kelly TEXT frame "PING" to 5059999 written in Transparent mode
+eq('dm32 B.7.1 kelly text frame', Array.from(C.KellyFrame.text(5059999, 'PING'), ch => ch.charCodeAt(0).toString(16).padStart(2, '0')).join(' '), 'a5 4b 01 07 4d 35 9f 50 49 4e 47 d7 52 0d');
+
 // --- catalogue builds without throwing
 let built = 0;
 C.CATALOG.forEach(cmdDef => {
